@@ -1,79 +1,72 @@
 use crate::{instruction, obligations};
-use acta_core::{
-    ActId, Artifact, BlockType, Context, Exhibit, ExhibitRole, Move, Projection,
-};
+use acta_core::{Artifact, BlockType, Context, Exhibit, ExhibitRole, Move, Projection};
 use std::collections::BTreeSet;
 
-pub const RENDER_POLICY_VERSION: &str = "naive-active-v1";
-pub const SERIALIZE_TEMPLATE_VERSION: &str = "json-context-v1";
-pub const PARSE_VERSION: &str = "serde-json-v1";
-pub const VALIDATE_VERSION: &str = "spec-v3.0-v1";
+pub const RENDER_POLICY_VERSION: &str = "ancestor-material-v2";
+pub const SERIALIZE_TEMPLATE_VERSION: &str = "artifact-wire-json-v2";
+pub const PARSE_VERSION: &str = "serde-json-v2";
+pub const VALIDATE_VERSION: &str = "spec-v3.0-v2";
 
-fn exhibit(id: ActId, artifact: &Artifact, target: bool) -> Exhibit {
-    Exhibit {
-        id,
-        block: artifact.block(),
-        content: serde_json::to_string(artifact).expect("artifact serialization"),
-        role: if target {
-            ExhibitRole::TargetCandidate
-        } else {
-            ExhibitRole::Background
-        },
+fn legal_target(projection: &Projection, block: BlockType, id: &acta_core::ActId) -> bool {
+    match block {
+        BlockType::Critique => projection.contains_active(id),
+        BlockType::CounterExample | BlockType::Test => {
+            projection.active.claims.contains_key(id)
+                || projection.active.hypotheses.contains_key(id)
+        }
+        BlockType::Evidence => projection.pending_tests.contains_key(id),
+        BlockType::Decision => {
+            projection.active.claims.contains_key(id)
+                || projection.active.hypotheses.contains_key(id)
+        }
+        BlockType::Output => projection.active.decisions.contains_key(id),
+        _ => false,
+    }
+}
+
+fn relevant(block: BlockType, artifact: &Artifact) -> bool {
+    match block {
+        BlockType::Thought | BlockType::Assumption => true,
+        BlockType::Hypothesis => matches!(artifact, Artifact::Thought(_)),
+        BlockType::Claim => matches!(artifact, Artifact::Thought(_) | Artifact::Evidence(_)),
+        BlockType::Critique => matches!(
+            artifact,
+            Artifact::Claim(_) | Artifact::Assumption(_) | Artifact::Hypothesis(_)
+        ),
+        BlockType::CounterExample | BlockType::Test => {
+            matches!(artifact, Artifact::Claim(_) | Artifact::Hypothesis(_))
+        }
+        BlockType::Evidence => matches!(artifact, Artifact::Test(_)),
+        BlockType::Decision => matches!(
+            artifact,
+            Artifact::Claim(_)
+                | Artifact::Hypothesis(_)
+                | Artifact::Evidence(_)
+                | Artifact::Critique(_)
+        ),
+        BlockType::Aggregate => true,
+        BlockType::Output => matches!(artifact, Artifact::Decision(_)),
     }
 }
 
 pub fn render_active(projection: &Projection, block: BlockType) -> Context {
-    let target_types: BTreeSet<BlockType> = match block {
-        BlockType::Critique => [
-            BlockType::Claim,
-            BlockType::Assumption,
-            BlockType::Hypothesis,
-        ]
-        .into_iter()
-        .collect(),
-        BlockType::CounterExample | BlockType::Test => {
-            [BlockType::Claim, BlockType::Hypothesis]
-                .into_iter()
-                .collect()
-        }
-        BlockType::Evidence => [BlockType::Test].into_iter().collect(),
-        BlockType::Decision => [
-            BlockType::Claim,
-            BlockType::Hypothesis,
-            BlockType::Evidence,
-        ]
-        .into_iter()
-        .collect(),
-        BlockType::Output => [BlockType::Decision].into_iter().collect(),
-        _ => BTreeSet::new(),
-    };
-    let mut material = Vec::new();
-    for map in [
-        &projection.active.claims,
-        &projection.active.assumptions,
-        &projection.active.hypotheses,
-        &projection.active.evidence,
-        &projection.active.decisions,
-    ] {
-        material.extend(map.iter().filter(|(id, _)| !(block == BlockType::Output && projection.aggregations.contains_key(*id))).map(|(id, artifact)| {
-            exhibit(
-                id.clone(),
-                artifact,
-                target_types.contains(&artifact.block()),
-            )
-        }));
-    }
-    // Tests are indexed separately from the active artifact maps. Their ids
-    // remain legal target candidates; the Evidence renderer can dereference
-    // the target relation from the projection.
-    if block == BlockType::Evidence {
-        material.extend(projection.pending_tests.iter().map(|(test, target)| Exhibit {
-            id: test.clone(),
-            block: BlockType::Test,
-            content: format!("pending test targeting {target}"),
-            role: ExhibitRole::TargetCandidate,
-        }));
-    }
+    let mut seen = BTreeSet::new();
+    let material = projection
+        .material
+        .iter()
+        .filter(|(_, artifact)| relevant(block, artifact))
+        .filter(|(id, _)| seen.insert((*id).clone()))
+        .map(|(id, artifact)| Exhibit {
+            id: id.clone(),
+            block: artifact.block(),
+            content: serde_json::to_string(artifact).expect("artifact serialization"),
+            role: if legal_target(projection, block, id) {
+                ExhibitRole::TargetCandidate
+            } else {
+                ExhibitRole::Background
+            },
+        })
+        .collect();
     Context {
         goal: projection.goal.clone(),
         move_: Move {

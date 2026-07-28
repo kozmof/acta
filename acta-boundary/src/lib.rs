@@ -1,11 +1,10 @@
 mod producers;
-#[path = "render_v2.rs"]
-mod render_policy;
+mod render;
 mod string_boundary;
 use acta_core::*;
 use async_trait::async_trait;
 pub use producers::*;
-pub use render_policy::*;
+pub use render::*;
 use schemars::schema_for;
 use std::{
     collections::{BTreeMap, VecDeque},
