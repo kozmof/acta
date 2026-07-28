@@ -151,13 +151,18 @@ impl ActaStore for JsonlStore {
         if actum.parent != ActId::root() && self.memory.get(&actum.parent).is_none() {
             return Err(StoreError::MissingParent(actum.parent));
         }
+        let mut encoded = serde_json::to_vec(&actum)?;
+        encoded.push(b'\n');
         let mut f = OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(&self.path)?;
-        serde_json::to_writer(&mut f, &actum)?;
-        f.write_all(b"\n")?;
-        f.sync_data()?;
+        let original_len = f.metadata()?.len();
+        if let Err(error) = f.write_all(&encoded).and_then(|()| f.sync_data()) {
+            let _ = f.set_len(original_len).and_then(|()| f.sync_data());
+            return Err(StoreError::Io(error));
+        }
         self.memory.append(actum)
     }
     fn ids(&self) -> Vec<ActId> {

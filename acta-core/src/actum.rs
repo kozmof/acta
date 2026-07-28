@@ -58,6 +58,8 @@ pub struct Metadata {
     pub token_budget: Option<u64>,
     pub raw_rejected: Option<String>,
     #[serde(default)]
+    pub retry_count: u64,
+    #[serde(default)]
     pub tool_calls: Vec<ToolCall>,
     pub cost_micros: u64,
     pub latency_ms: u64,
@@ -71,6 +73,7 @@ impl Default for Metadata {
             stages: StageVersions::default(),
             token_budget: None,
             raw_rejected: None,
+            retry_count: 0,
             tool_calls: vec![],
             cost_micros: 0,
             latency_ms: 0,

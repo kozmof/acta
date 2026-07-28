@@ -40,6 +40,8 @@ pub struct Archive {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReplayError {
+    #[error("unknown branch: {0}")]
+    UnknownBranch(String),
     #[error("apply version mismatch: trace={trace}, runtime={runtime}")]
     Version { trace: String, runtime: String },
     #[error(transparent)]
@@ -80,9 +82,14 @@ pub fn checkout<S: ActaStore>(
     let tip = session
         .branches
         .get(branch)
-        .cloned()
-        .unwrap_or_else(ActId::root);
-    replay_checked(session, store, &tip)
+        .ok_or_else(|| ReplayError::UnknownBranch(branch.to_owned()))?;
+    replay_checked(session, store, tip)
+}
+
+pub fn advance_branch(session: &mut Session, branch: &str, actum: &acta_core::Actum) {
+    session.branches.insert(branch.to_owned(), actum.id.clone());
+    session.frontier.remove(&actum.parent);
+    session.frontier.insert(actum.id.clone());
 }
 
 pub fn append_to_branch<S: ActaStore>(
@@ -92,8 +99,6 @@ pub fn append_to_branch<S: ActaStore>(
     actum: acta_core::Actum,
 ) -> Result<(), StoreError> {
     store.append(actum.clone())?;
-    session.branches.insert(branch.to_owned(), actum.id.clone());
-    session.frontier.remove(&actum.parent);
-    session.frontier.insert(actum.id);
+    advance_branch(session, branch, &actum);
     Ok(())
 }

@@ -90,6 +90,13 @@ fn vote_margin_shortcut_avoids_leave_one_out() {
 }
 
 #[test]
+fn checkout_rejects_unknown_branch() {
+    let mut session = Session::new("goal");
+    let error = checkout(&mut session, &MemoryStore::new(), "typo").unwrap_err();
+    assert!(matches!(error, ReplayError::UnknownBranch(branch) if branch == "typo"));
+}
+
+#[test]
 fn replay_refuses_apply_version_mismatch() {
     let mut session = Session::new("goal");
     session.apply_version = "foreign".into();

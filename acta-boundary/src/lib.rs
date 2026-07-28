@@ -109,7 +109,7 @@ impl Propose for MockProducer {
     async fn propose(&self, c: &Context, _: Option<usize>) -> Result<String, ProduceError> {
         self.scripts
             .lock()
-            .expect("lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_mut(&c.move_.block)
             .and_then(VecDeque::pop_front)
             .ok_or(ProduceError::Exhausted)
@@ -133,10 +133,8 @@ pub fn aggregate_vote(siblings: &[(ActId, Artifact)]) -> Result<Artifact, Produc
     let result = groups
         .into_iter()
         .max_by_key(|(_, x)| x.0)
-        .unwrap()
-        .1
-         .1
-        .clone();
+        .map(|(_, (_, artifact))| artifact.clone())
+        .ok_or_else(|| ProduceError::Other("empty vote".into()))?;
     Ok(Artifact::Aggregate(Aggregate {
         strategy: Strategy::Vote,
         result: Box::new(result),

@@ -3,7 +3,7 @@ use acta_boundary::{
     PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION, VALIDATE_VERSION,
 };
 use acta_core::*;
-use acta_store::{append_to_branch, ActaStore, Session};
+use acta_store::{ActaStore, Session};
 use async_trait::async_trait;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -91,10 +91,17 @@ pub struct InMemoryProposeCache(Mutex<BTreeMap<String, String>>);
 #[async_trait]
 impl ProposeCache for InMemoryProposeCache {
     async fn get(&self, key: &str) -> Option<String> {
-        self.0.lock().expect("cache lock").get(key).cloned()
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .cloned()
     }
     async fn put(&self, key: String, value: String) {
-        self.0.lock().expect("cache lock").insert(key, value);
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, value);
     }
 }
 
@@ -183,7 +190,7 @@ where
         ))
     }
 
-    fn metadata(&self, raw_rejected: Option<String>) -> Metadata {
+    fn metadata(&self, raw_rejected: Option<String>, retry_count: u64) -> Metadata {
         Metadata {
             producer: self.producer.producer_kind(),
             model: Some(self.producer.producer_identity()),
@@ -196,20 +203,22 @@ where
                 validate: VALIDATE_VERSION.into(),
             },
             raw_rejected,
+            retry_count,
             ..Metadata::default()
         }
     }
 
     async fn propose_one(
         &mut self,
-        branch: &str,
         parent: ActId,
         block: BlockType,
         sample_index: Option<usize>,
+        initial_retry_count: usize,
         max_retries: usize,
         budget: &super::Budget,
     ) -> Result<Actum, super::EngineError> {
-        let mut attempts = 0;
+        let mut attempts = initial_retry_count;
+        let final_attempt = initial_retry_count + max_retries;
         loop {
             self.gate(budget)?;
             let projection = acta_store::replay_checked(self.session, self.store, &parent)
@@ -249,10 +258,10 @@ where
                         input_hash,
                         artifact,
                         None,
-                        self.metadata(None),
-                        attempts as u64,
+                        self.metadata(None, attempts as u64),
+                        0,
                     );
-                    append_to_branch(self.session, self.store, branch, actum.clone())?;
+                    self.store.append(actum.clone())?;
                     self.successful += 1;
                     return Ok(actum);
                 }
@@ -261,13 +270,13 @@ where
                         parent.clone(),
                         input_hash,
                         reject.clone(),
-                        self.metadata(Some(raw)),
-                        attempts as u64,
+                        self.metadata(Some(raw), attempts as u64),
+                        0,
                     );
                     self.store.append(failed)?;
                     self.failed += 1;
                     attempts += 1;
-                    if attempts > max_retries {
+                    if attempts > final_attempt {
                         return Err(super::EngineError::Reject(reject));
                     }
                 }
@@ -277,7 +286,6 @@ where
 
     async fn fan_out(
         &mut self,
-        branch: &str,
         parent: ActId,
         fan_out: (BlockType, usize, Strategy),
         max_retries: usize,
@@ -333,7 +341,7 @@ where
                         input_hash,
                         artifact.clone(),
                         None,
-                        self.metadata(None),
+                        self.metadata(None, 0),
                         0,
                     );
                     self.store.append(actum.clone())?;
@@ -345,7 +353,7 @@ where
                         parent.clone(),
                         input_hash,
                         reject.clone(),
-                        self.metadata(Some(raw)),
+                        self.metadata(Some(raw), 0),
                         0,
                     );
                     self.store.append(failed)?;
@@ -353,19 +361,22 @@ where
                     if max_retries == 0 {
                         return Err(super::EngineError::Reject(reject));
                     }
-                    // Retry this draw through the standard bounded path. The
-                    // resulting branch pointer is reset by the join below.
+                    // Retry this draw without moving the named branch; only the
+                    // completed aggregate advances it.
                     let retry = self
                         .propose_one(
-                            branch,
                             parent.clone(),
                             block,
                             Some(sample_index),
+                            1,
                             max_retries - 1,
                             budget,
                         )
                         .await?;
-                    siblings.push((retry.id, retry.artifact.expect("successful retry")));
+                    let artifact = retry.artifact.ok_or_else(|| {
+                        super::EngineError::System("successful retry had no artifact".into())
+                    })?;
+                    siblings.push((retry.id, artifact));
                 }
             }
         }
@@ -420,11 +431,11 @@ where
             None,
             Metadata {
                 producer: ProducerKind::Engine,
-                ..self.metadata(None)
+                ..self.metadata(None, 0)
             },
             0,
         );
-        append_to_branch(self.session, self.store, branch, aggregate_actum.clone())?;
+        self.store.append(aggregate_actum.clone())?;
         self.successful += 1;
         Ok((aggregate_actum, analysis))
     }
@@ -464,10 +475,10 @@ where
             let actum = match node {
                 PipelineNode::Block(block) => {
                     self.propose_one(
-                        &branch,
                         cursor.clone(),
                         *block,
                         None,
+                        0,
                         pipeline.max_retries,
                         &pipeline.budget,
                     )
@@ -480,7 +491,6 @@ where
                 } => {
                     let (aggregate, analysis) = self
                         .fan_out(
-                            &branch,
                             cursor.clone(),
                             (*block, *samples, strategy.clone()),
                             pipeline.max_retries,
@@ -493,6 +503,7 @@ where
                     aggregate
                 }
             };
+            acta_store::advance_branch(self.session, &branch, &actum);
             cursor = actum.id.clone();
             if let Some(backtrack) = self.backtrack_target(&actum) {
                 cursor = backtrack;
