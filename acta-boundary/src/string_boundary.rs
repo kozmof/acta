@@ -1,6 +1,12 @@
 use crate::{parse, serialize, ProduceError, Propose};
-use acta_core::Context;
+use acta_core::{Context, ToolCall};
 use async_trait::async_trait;
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct StringProposal {
+    pub raw: String,
+    pub tool_calls: Vec<ToolCall>,
+}
 
 /// The actual untyped model boundary. Existing typed/mock producers receive a
 /// reconstructed Context through the blanket adapter; real producers can
@@ -24,6 +30,17 @@ pub trait StringPropose: Send + Sync {
         prompt: &str,
         sample_index: Option<usize>,
     ) -> Result<String, ProduceError>;
+
+    async fn propose_with_metadata(
+        &self,
+        prompt: &str,
+        sample_index: Option<usize>,
+    ) -> Result<StringProposal, ProduceError> {
+        Ok(StringProposal {
+            raw: self.propose_str(prompt, sample_index).await?,
+            tool_calls: Vec::new(),
+        })
+    }
 }
 
 #[async_trait]

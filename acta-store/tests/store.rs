@@ -107,3 +107,23 @@ fn store_rejects_invalid_supersession_chains() {
         Err(StoreError::AlreadySuperseded(_))
     ));
 }
+
+#[test]
+fn store_rejects_semantically_invalid_artifacts() {
+    let mut store = MemoryStore::new();
+    let invalid = Actum::success(
+        ActId::root(),
+        "invalid".into(),
+        Artifact::Claim(Claim {
+            statement: "".into(),
+            refuted_by: "counter".into(),
+        }),
+        None,
+        Metadata::default(),
+        20,
+    );
+    assert!(matches!(
+        store.append(invalid),
+        Err(StoreError::Semantic(Reject { rule, .. })) if rule == "content.presence"
+    ));
+}

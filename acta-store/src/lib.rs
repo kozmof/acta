@@ -23,6 +23,8 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("invalid actum envelope: {0}")]
     Integrity(#[from] IntegrityError),
+    #[error("artifact violates its fiber contract: {0}")]
+    Semantic(#[from] Reject),
     #[error("reference does not exist: {0}")]
     MissingReference(ActId),
     #[error("superseded actum does not exist: {0}")]
@@ -50,6 +52,65 @@ impl MemoryStore {
     }
     pub fn acta(&self) -> impl Iterator<Item = &Actum> {
         self.acta.values()
+    }
+    fn validate_candidate(&self, actum: &Actum) -> Result<(), StoreError> {
+        verify_actum(actum)?;
+        if self.acta.contains_key(&actum.id) {
+            return Err(StoreError::Duplicate(actum.id.clone()));
+        }
+        if actum.parent != ActId::root() && !self.acta.contains_key(&actum.parent) {
+            return Err(StoreError::MissingParent(actum.parent.clone()));
+        }
+        for reference in &actum.references {
+            if reference != &ActId::root() && !self.acta.contains_key(reference) {
+                return Err(StoreError::MissingReference(reference.clone()));
+            }
+        }
+        if let Some(artifact) = &actum.artifact {
+            let projection = project(self, &Projection::default(), &actum.parent)
+                .map_err(|_| StoreError::MissingParent(actum.parent.clone()))?;
+            let mut material = projection
+                .material
+                .iter()
+                .map(|(id, value)| Exhibit {
+                    id: id.clone(),
+                    block: value.block(),
+                    content: serde_json::to_string(value).expect("artifact serialization"),
+                    role: ExhibitRole::TargetCandidate,
+                })
+                .collect::<Vec<_>>();
+            if let Artifact::Aggregate(aggregate) = artifact {
+                material.extend(aggregate.siblings.iter().filter_map(|id| {
+                    self.acta
+                        .get(id)
+                        .and_then(|sibling| sibling.artifact.as_ref())
+                        .map(|value| Exhibit {
+                            id: id.clone(),
+                            block: value.block(),
+                            content: serde_json::to_string(value).expect("artifact serialization"),
+                            role: ExhibitRole::TargetCandidate,
+                        })
+                }));
+            }
+            let context = Context {
+                goal: projection.goal.clone(),
+                move_: Move {
+                    block: artifact.block(),
+                    instruction: "persisted artifact validation".into(),
+                },
+                material,
+                obligations: serde_json::Value::Null,
+            };
+            validate(
+                artifact,
+                artifact.block(),
+                &context,
+                &projection,
+                self,
+                &actum.parent,
+            )?;
+        }
+        self.validate_supersedes(actum)
     }
     fn validate_supersedes(&self, actum: &Actum) -> Result<(), StoreError> {
         let Some(old_id) = &actum.supersedes else {
@@ -102,19 +163,7 @@ impl ValidationView for MemoryStore {
 }
 impl ActaStore for MemoryStore {
     fn append(&mut self, actum: Actum) -> Result<(), StoreError> {
-        verify_actum(&actum)?;
-        if self.acta.contains_key(&actum.id) {
-            return Err(StoreError::Duplicate(actum.id));
-        }
-        if actum.parent != ActId::root() && !self.acta.contains_key(&actum.parent) {
-            return Err(StoreError::MissingParent(actum.parent));
-        }
-        for reference in &actum.references {
-            if reference != &ActId::root() && !self.acta.contains_key(reference) {
-                return Err(StoreError::MissingReference(reference.clone()));
-            }
-        }
-        self.validate_supersedes(&actum)?;
+        self.validate_candidate(&actum)?;
         self.acta.insert(actum.id.clone(), actum);
         Ok(())
     }
@@ -171,19 +220,7 @@ impl ValidationView for JsonlStore {
 }
 impl ActaStore for JsonlStore {
     fn append(&mut self, actum: Actum) -> Result<(), StoreError> {
-        verify_actum(&actum)?;
-        for reference in &actum.references {
-            if reference != &ActId::root() && self.memory.get(reference).is_none() {
-                return Err(StoreError::MissingReference(reference.clone()));
-            }
-        }
-        self.memory.validate_supersedes(&actum)?;
-        if self.memory.get(&actum.id).is_some() {
-            return Err(StoreError::Duplicate(actum.id));
-        }
-        if actum.parent != ActId::root() && self.memory.get(&actum.parent).is_none() {
-            return Err(StoreError::MissingParent(actum.parent));
-        }
+        self.memory.validate_candidate(&actum)?;
         let mut encoded = serde_json::to_vec(&actum)?;
         encoded.push(b'\n');
         let mut f = OpenOptions::new()
@@ -196,7 +233,8 @@ impl ActaStore for JsonlStore {
             let _ = f.set_len(original_len).and_then(|()| f.sync_data());
             return Err(StoreError::Io(error));
         }
-        self.memory.append(actum)
+        self.memory.acta.insert(actum.id.clone(), actum);
+        Ok(())
     }
     fn ids(&self) -> Vec<ActId> {
         self.memory.ids()

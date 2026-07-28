@@ -1,7 +1,7 @@
 use acta_boundary::{
     aggregate_rank, aggregate_union, aggregate_vote, encode, parse_raw, render_active,
-    StringPropose, PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION,
-    VALIDATE_VERSION,
+    StringProposal, StringPropose, PARSE_VERSION, RENDER_POLICY_VERSION,
+    SERIALIZE_TEMPLATE_VERSION, VALIDATE_VERSION,
 };
 use acta_core::*;
 use acta_store::{ActaStore, Session};
@@ -181,23 +181,23 @@ impl ExecutablePipeline {
 
 #[async_trait]
 pub trait ProposeCache: Send + Sync {
-    async fn get(&self, key: &str) -> Option<String>;
-    async fn put(&self, key: String, value: String);
+    async fn get(&self, key: &str) -> Option<StringProposal>;
+    async fn put(&self, key: String, value: StringProposal);
 }
 
 #[derive(Default)]
-pub struct InMemoryProposeCache(Mutex<BTreeMap<String, String>>);
+pub struct InMemoryProposeCache(Mutex<BTreeMap<String, StringProposal>>);
 
 #[async_trait]
 impl ProposeCache for InMemoryProposeCache {
-    async fn get(&self, key: &str) -> Option<String> {
+    async fn get(&self, key: &str) -> Option<StringProposal> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(key)
             .cloned()
     }
-    async fn put(&self, key: String, value: String) {
+    async fn put(&self, key: String, value: StringProposal) {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -224,10 +224,26 @@ pub trait RankValue: Send + Sync {
     fn score(&self, artifact: &Artifact) -> i64;
 }
 
-pub struct CanonicalRankValue;
-impl RankValue for CanonicalRankValue {
+pub struct ControlRankValue;
+impl RankValue for ControlRankValue {
     fn score(&self, artifact: &Artifact) -> i64 {
-        canonical_json(artifact).len() as i64
+        match artifact.delegated() {
+            Artifact::Critique(value) => match value.severity {
+                Severity::Weakening => 0,
+                Severity::Fatal => 1,
+            },
+            Artifact::Evidence(value) => match value.outcome {
+                Outcome::Fail => 0,
+                Outcome::Inconclusive => 1,
+                Outcome::Pass => 2,
+            },
+            Artifact::Decision(value) => match value.route {
+                Route::Continue => 0,
+                Route::GoTo(_) => 1,
+                Route::Halt => 2,
+            },
+            _ => 0,
+        }
     }
 }
 
@@ -263,7 +279,7 @@ where
             session,
             producer,
             cache,
-            ranker: Arc::new(CanonicalRankValue),
+            ranker: Arc::new(ControlRankValue),
             adaptive: Arc::new(FixedFanOut),
             started: Instant::now(),
             successful: 0,
@@ -319,6 +335,7 @@ where
         retry_count: u64,
         cost_micros: u64,
         latency_ms: u64,
+        tool_calls: Vec<ToolCall>,
     ) -> Metadata {
         Metadata {
             producer: self.producer.producer_kind(),
@@ -335,7 +352,7 @@ where
             retry_count,
             cost_micros,
             latency_ms,
-            ..Metadata::default()
+            tool_calls,
         }
     }
 
@@ -359,21 +376,25 @@ where
             let input_hash = self.input_hash(block, &projection, sample_index);
             let call_started = Instant::now();
             let mut call_cost = 0;
-            let raw = if sample_index.is_none() {
+            let proposal = if sample_index.is_none() {
                 if let Some(hit) = self.cache.get(&input_hash).await {
                     hit
                 } else {
                     self.cost_micros += 1;
                     call_cost = 1;
-                    self.producer.propose_str(&prompt, sample_index).await?
+                    self.producer
+                        .propose_with_metadata(&prompt, sample_index)
+                        .await?
                 }
             } else {
                 self.cost_micros += 1;
                 call_cost = 1;
-                self.producer.propose_str(&prompt, sample_index).await?
+                self.producer
+                    .propose_with_metadata(&prompt, sample_index)
+                    .await?
             };
             let call_latency = call_started.elapsed().as_millis() as u64;
-            let decoded = parse_raw(&raw)
+            let decoded = parse_raw(&proposal.raw)
                 .map_err(|error| Reject {
                     rule: "parse.json".into(),
                     field: "$".into(),
@@ -387,14 +408,20 @@ where
             match decoded {
                 Ok(artifact) => {
                     if sample_index.is_none() {
-                        self.cache.put(input_hash.clone(), raw.clone()).await;
+                        self.cache.put(input_hash.clone(), proposal.clone()).await;
                     }
                     let actum = Actum::success(
                         parent,
                         input_hash,
                         artifact,
                         None,
-                        self.metadata(None, attempts as u64, call_cost, call_latency),
+                        self.metadata(
+                            None,
+                            attempts as u64,
+                            call_cost,
+                            call_latency,
+                            proposal.tool_calls,
+                        ),
                         now_ms(),
                     );
                     self.store.append(actum.clone())?;
@@ -406,7 +433,13 @@ where
                         parent.clone(),
                         input_hash,
                         reject.clone(),
-                        self.metadata(Some(raw), attempts as u64, call_cost, call_latency),
+                        self.metadata(
+                            Some(proposal.raw),
+                            attempts as u64,
+                            call_cost,
+                            call_latency,
+                            proposal.tool_calls,
+                        ),
                         now_ms(),
                     );
                     self.store.append(failed)?;
@@ -451,7 +484,7 @@ where
                 tokio::spawn(async move {
                     match cached {
                         Some(raw) => Ok(raw),
-                        None => producer.propose_str(&prompt, None).await,
+                        None => producer.propose_with_metadata(&prompt, None).await,
                     }
                 }),
             ));
@@ -464,10 +497,10 @@ where
         let mut cursor = parent.clone();
         let mut last = None;
         for (block, context, input_hash, is_miss, task) in tasks {
-            let raw = task
+            let proposal = task
                 .await
                 .map_err(|error| super::EngineError::System(error.to_string()))??;
-            let decoded = parse_raw(&raw)
+            let decoded = parse_raw(&proposal.raw)
                 .map_err(|error| Reject {
                     rule: "parse.json".into(),
                     field: "$".into(),
@@ -485,7 +518,13 @@ where
                         parent.clone(),
                         input_hash,
                         reject.clone(),
-                        self.metadata(Some(raw), 0, u64::from(is_miss), 0),
+                        self.metadata(
+                            Some(proposal.raw),
+                            0,
+                            u64::from(is_miss),
+                            0,
+                            proposal.tool_calls,
+                        ),
                         now_ms(),
                     );
                     self.store.append(failed)?;
@@ -494,14 +533,14 @@ where
                 }
             };
             if is_miss {
-                self.cache.put(input_hash.clone(), raw).await;
+                self.cache.put(input_hash.clone(), proposal.clone()).await;
             }
             let actum = Actum::success(
                 cursor,
                 input_hash,
                 artifact,
                 None,
-                self.metadata(None, 0, u64::from(is_miss), 0),
+                self.metadata(None, 0, u64::from(is_miss), 0, proposal.tool_calls),
                 now_ms(),
             );
             self.store.append(actum.clone())?;
@@ -542,18 +581,20 @@ where
             let producer = Arc::clone(&self.producer);
             let prompt = prompt.clone();
             tasks.push(tokio::spawn(async move {
-                producer.propose_str(&prompt, Some(sample_index)).await
+                producer
+                    .propose_with_metadata(&prompt, Some(sample_index))
+                    .await
             }));
         }
         self.cost_micros += samples as u64;
         let mut siblings = Vec::with_capacity(samples);
         for (sample_index, task) in tasks.into_iter().enumerate() {
-            let raw = task
+            let proposal = task
                 .await
                 .map_err(|error| super::EngineError::System(error.to_string()))??;
             let call_latency = fanout_started.elapsed().as_millis() as u64;
             let input_hash = self.input_hash(block, &projection, Some(sample_index));
-            let decoded = parse_raw(&raw)
+            let decoded = parse_raw(&proposal.raw)
                 .map_err(|error| Reject {
                     rule: "parse.json".into(),
                     field: "$".into(),
@@ -571,7 +612,7 @@ where
                         input_hash,
                         artifact.clone(),
                         None,
-                        self.metadata(None, 0, 1, call_latency),
+                        self.metadata(None, 0, 1, call_latency, proposal.tool_calls),
                         now_ms(),
                     );
                     self.store.append(actum.clone())?;
@@ -583,7 +624,7 @@ where
                         parent.clone(),
                         input_hash,
                         reject.clone(),
-                        self.metadata(Some(raw), 0, 1, call_latency),
+                        self.metadata(Some(proposal.raw), 0, 1, call_latency, proposal.tool_calls),
                         now_ms(),
                     );
                     self.store.append(failed)?;
@@ -645,6 +686,7 @@ where
         let mut aggregate_cost = 0;
         let mut aggregate_latency = 0;
         let mut aggregate_producer = ProducerKind::Engine;
+        let mut aggregate_tool_calls = Vec::new();
         let aggregate = match &strategy {
             Strategy::Vote => aggregate_vote(&siblings)?,
             Strategy::Union => aggregate_union(&siblings)?,
@@ -680,13 +722,13 @@ where
                 loop {
                     self.gate(budget)?;
                     let started = Instant::now();
-                    let raw = self
+                    let proposal = self
                         .producer
-                        .propose_str(&encode(&synthesis_context), None)
+                        .propose_with_metadata(&encode(&synthesis_context), None)
                         .await?;
                     self.cost_micros += 1;
                     let latency = started.elapsed().as_millis() as u64;
-                    let decoded = parse_raw(&raw)
+                    let decoded = parse_raw(&proposal.raw)
                         .map_err(|error| Reject {
                             rule: "parse.json".into(),
                             field: "$".into(),
@@ -726,6 +768,7 @@ where
                             aggregate_cost = 1;
                             aggregate_latency = latency;
                             aggregate_producer = self.producer.producer_kind();
+                            aggregate_tool_calls = proposal.tool_calls;
                             break artifact;
                         }
                         Err(reject) => {
@@ -739,7 +782,13 @@ where
                                 parent.clone(),
                                 input_hash,
                                 reject.clone(),
-                                self.metadata(Some(raw), attempt as u64, 1, latency),
+                                self.metadata(
+                                    Some(proposal.raw),
+                                    attempt as u64,
+                                    1,
+                                    latency,
+                                    proposal.tool_calls,
+                                ),
                                 now_ms(),
                             );
                             self.store.append(failed)?;
@@ -790,7 +839,13 @@ where
             None,
             Metadata {
                 producer: aggregate_producer,
-                ..self.metadata(None, 0, aggregate_cost, aggregate_latency)
+                ..self.metadata(
+                    None,
+                    0,
+                    aggregate_cost,
+                    aggregate_latency,
+                    aggregate_tool_calls,
+                )
             },
             now_ms(),
         );
@@ -817,9 +872,6 @@ where
         pipeline: &ExecutablePipeline,
     ) -> Result<RunReport, super::EngineError> {
         pipeline.validate()?;
-        if self.session.root.control.budget_remaining.is_none() {
-            self.session.root.control.budget_remaining = Some(pipeline.budget.max_acta);
-        }
         self.session
             .verify_version()
             .map_err(super::EngineError::System)?;
@@ -868,15 +920,17 @@ where
             let commuting = nodes[node_index..]
                 .iter()
                 .map_while(|candidate| match candidate {
-                    PipelineNode::Block(BlockType::Thought) => Some(BlockType::Thought),
-                    PipelineNode::Block(BlockType::Assumption) => Some(BlockType::Assumption),
-                    PipelineNode::Block(BlockType::Hypothesis)
-                        if projection
-                            .material
-                            .values()
-                            .any(|a| matches!(a, Artifact::Thought(_))) =>
-                    {
-                        Some(BlockType::Hypothesis)
+                    PipelineNode::Block(block) if block.commutes() => {
+                        let precondition = match block {
+                            BlockType::Thought | BlockType::Assumption => true,
+                            BlockType::Hypothesis => projection
+                                .material
+                                .values()
+                                .any(|artifact| matches!(artifact, Artifact::Thought(_))),
+                            BlockType::Evidence => !projection.pending_tests.is_empty(),
+                            _ => false,
+                        };
+                        precondition.then_some(*block)
                     }
                     _ => None,
                 })

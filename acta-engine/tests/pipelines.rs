@@ -1,4 +1,4 @@
-use acta_boundary::{ProduceError, Propose};
+use acta_boundary::{ProduceError, Propose, StringProposal, StringPropose};
 use acta_core::*;
 use acta_engine::*;
 use acta_store::{ActaStore, MemoryStore, Session};
@@ -444,4 +444,69 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
         .unwrap();
     assert_eq!(reports.len(), 1);
     assert_eq!(store.get(&reports[0].tip).unwrap().parent, claim.id);
+}
+
+#[tokio::test]
+async fn running_does_not_mutate_the_root_projection() {
+    let initial = Projection::new("goal");
+    let (_, session, _) = run(vec![PipelineNode::Block(BlockType::Thought)], Outcome::Pass).await;
+    assert_eq!(
+        session.root, initial,
+        "execution configuration must not rewrite the session root"
+    );
+}
+
+#[test]
+fn default_ranker_ignores_content_fields() {
+    let ranker = ControlRankValue;
+    let short = Artifact::Thought(Thought { text: "x".into() });
+    let long = Artifact::Thought(Thought {
+        text: "x".repeat(10_000),
+    });
+    assert_eq!(ranker.score(&short), ranker.score(&long));
+}
+
+struct ToolRecordingProducer;
+#[async_trait]
+impl StringPropose for ToolRecordingProducer {
+    async fn propose_str(&self, _: &str, _: Option<usize>) -> Result<String, ProduceError> {
+        serde_json::to_string(&Artifact::Thought(Thought {
+            text: "tool-backed".into(),
+        }))
+        .map_err(|error| ProduceError::Other(error.to_string()))
+    }
+    async fn propose_with_metadata(
+        &self,
+        prompt: &str,
+        sample: Option<usize>,
+    ) -> Result<StringProposal, ProduceError> {
+        Ok(StringProposal {
+            raw: self.propose_str(prompt, sample).await?,
+            tool_calls: vec![ToolCall {
+                name: "calculator".into(),
+                input: "6 * 7".into(),
+                pinned_result: "42".into(),
+            }],
+        })
+    }
+}
+
+#[tokio::test]
+async fn producer_tool_calls_are_pinned_in_the_actum() {
+    let producer = Arc::new(ToolRecordingProducer);
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![PipelineNode::Block(BlockType::Thought)],
+        budget: budget(),
+        max_retries: 0,
+    };
+    let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run("main", &pipeline)
+        .await
+        .unwrap();
+    let actum = store.get(&report.tip).unwrap();
+    assert_eq!(actum.metadata.tool_calls.len(), 1);
+    assert_eq!(actum.metadata.tool_calls[0].pinned_result, "42");
 }
