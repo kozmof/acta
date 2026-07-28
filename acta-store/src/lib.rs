@@ -1,4 +1,6 @@
 mod ops;
+mod merge;
+pub use merge::*;
 pub use ops::*;
 use acta_core::*;
 use serde::{Deserialize, Serialize};
@@ -10,6 +12,9 @@ pub enum StoreError {
     #[error("parent does not exist: {0}")] MissingParent(ActId),
     #[error("I/O: {0}")] Io(#[from] std::io::Error),
     #[error("invalid JSONL: {0}")] Json(#[from] serde_json::Error),
+    #[error("invalid actum envelope: {0}")] Integrity(#[from] IntegrityError),
+    #[error("reference does not exist: {0}")] MissingReference(ActId),
+    #[error("superseded actum does not exist: {0}")] MissingSupersedes(ActId),
 }
 pub trait ActaStore: TraceView + ValidationView {
     fn append(&mut self, actum: Actum) -> Result<(), StoreError>;
@@ -27,8 +32,11 @@ impl ValidationView for MemoryStore {
 }
 impl ActaStore for MemoryStore {
     fn append(&mut self, actum: Actum) -> Result<(), StoreError> {
+        verify_actum(&actum)?;
         if self.acta.contains_key(&actum.id) { return Err(StoreError::Duplicate(actum.id)); }
         if actum.parent != ActId::root() && !self.acta.contains_key(&actum.parent) { return Err(StoreError::MissingParent(actum.parent)); }
+        for reference in &actum.references { if reference != &ActId::root() && !self.acta.contains_key(reference) { return Err(StoreError::MissingReference(reference.clone())); } }
+        if let Some(old) = &actum.supersedes { if !self.acta.contains_key(old) { return Err(StoreError::MissingSupersedes(old.clone())); } }
         self.acta.insert(actum.id.clone(), actum); Ok(())
     }
     fn ids(&self) -> Vec<ActId> { self.acta.keys().cloned().collect() }
@@ -55,6 +63,9 @@ impl ValidationView for JsonlStore {
 }
 impl ActaStore for JsonlStore {
     fn append(&mut self, actum: Actum) -> Result<(), StoreError> {
+        verify_actum(&actum)?;
+        for reference in &actum.references { if reference != &ActId::root() && self.memory.get(reference).is_none() { return Err(StoreError::MissingReference(reference.clone())); } }
+        if let Some(old) = &actum.supersedes { if self.memory.get(old).is_none() { return Err(StoreError::MissingSupersedes(old.clone())); } }
         if self.memory.get(&actum.id).is_some() { return Err(StoreError::Duplicate(actum.id)); }
         if actum.parent != ActId::root() && self.memory.get(&actum.parent).is_none() { return Err(StoreError::MissingParent(actum.parent)); }
         let mut f = OpenOptions::new().create(true).append(true).open(&self.path)?;

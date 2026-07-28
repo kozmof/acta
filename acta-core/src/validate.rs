@@ -95,8 +95,6 @@ pub fn validate<V: ValidationView>(artifact: &Artifact, expected: BlockType, ctx
 }
 
 pub fn parse_and_validate<V: ValidationView>(raw: &str, expected: BlockType, ctx: &Context, p: &Projection, view: &V, parent: &ActId) -> Result<Artifact, Reject> {
-    let artifact: Artifact = serde_json::from_str(raw).map_err(|e| Reject::new("parse.json", "$", e.to_string()))?;
-    validate(&artifact, expected, ctx, p, view, parent)?;
-    Ok(artifact)
+    crate::decode_and_validate(raw, expected, ctx, p, view, parent)
 }
 

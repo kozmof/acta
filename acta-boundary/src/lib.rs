@@ -1,7 +1,9 @@
 mod producers;
-#[path = "render.rs"] mod render_policy;
+#[path = "render_v2.rs"] mod render_policy;
+mod string_boundary;
 pub use producers::*;
 pub use render_policy::*;
+pub use string_boundary::*;
 use acta_core::*;
 use async_trait::async_trait;
 use schemars::schema_for;
@@ -23,7 +25,7 @@ pub fn instruction(b:BlockType)->&'static str { match b {
     BlockType::Output=>"Produce the final deliverable grounded in decisions."}}
 pub fn serialize(c:&Context)->String{serde_json::to_string_pretty(c).expect("serialize")}
 #[derive(Debug,thiserror::Error)] pub enum ProduceError{#[error("producer exhausted its script")]Exhausted,#[error("malformed response: {0}")]Malformed(String),#[error("producer failed: {0}")]Other(String)}
-#[async_trait] pub trait Propose:Send+Sync{async fn propose(&self,c:&Context,sample_index:Option<usize>)->Result<String,ProduceError>;}
+#[async_trait] pub trait Propose:Send+Sync{fn producer_kind(&self)->ProducerKind{ProducerKind::Mock} fn producer_identity(&self)->String{std::any::type_name::<Self>().to_owned()} fn sampling_parameters(&self)->String{"deterministic-or-provider-default".into()} fn render_token_budget(&self)->u64{0} async fn propose(&self,c:&Context,sample_index:Option<usize>)->Result<String,ProduceError>;}
 pub struct MockProducer{scripts:Mutex<BTreeMap<BlockType,VecDeque<String>>>}
 impl MockProducer{pub fn new(s:BTreeMap<BlockType,Vec<String>>)->Self{Self{scripts:Mutex::new(s.into_iter().map(|(k,v)|(k,v.into())).collect())}}}
 #[async_trait] impl Propose for MockProducer{async fn propose(&self,c:&Context,_:Option<usize>)->Result<String,ProduceError>{self.scripts.lock().expect("lock").get_mut(&c.move_.block).and_then(VecDeque::pop_front).ok_or(ProduceError::Exhausted)}}

@@ -36,6 +36,7 @@ pub struct Projection {
     pub aggregations: OrdMap<ActId, Artifact>,
     pub outputs: OrdMap<ActId, String>,
     pub completable: bool,
+    pub material: OrdMap<ActId, Artifact>,
     pub control: Control,
 }
 impl Projection {

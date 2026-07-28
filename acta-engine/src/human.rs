@@ -1,0 +1,27 @@
+use acta_boundary::{human_artifact, render_active};
+use acta_core::{canonical_hash, ActId, Actum, BlockType, Metadata, ProducerKind};
+use acta_store::{append_to_branch, replay_checked, ActaStore, Session};
+
+pub fn inject_human<S: ActaStore>(
+    store: &mut S,
+    session: &mut Session,
+    branch: &str,
+    block: BlockType,
+    raw: &str,
+) -> Result<Actum, super::EngineError> {
+    let parent = session
+        .branches
+        .get(branch)
+        .cloned()
+        .unwrap_or_else(ActId::root);
+    let projection = replay_checked(session, store, &parent)
+        .map_err(|error| super::EngineError::System(error.to_string()))?;
+    let context = render_active(&projection, block);
+    let (artifact, mut metadata) =
+        human_artifact(raw, block, &context, &projection, store, &parent)?;
+    metadata.producer = ProducerKind::Human;
+    let input_hash = canonical_hash(&(block, &projection, "human", raw));
+    let actum = Actum::success(parent, input_hash, artifact, None, metadata, 0);
+    append_to_branch(session, store, branch, actum.clone())?;
+    Ok(actum)
+}

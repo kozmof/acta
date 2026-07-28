@@ -3,7 +3,7 @@ use schemars::schema_for;
 use serde::Serialize;
 use serde_json::Value;
 
-pub const APPLY_SEMANTIC_VERSION: u64 = 1;
+pub const APPLY_SEMANTIC_VERSION: u64 = 2;
 pub fn canonical_json<T: Serialize>(value: &T) -> String {
     fn sorted(v: Value) -> Value {
         match v {

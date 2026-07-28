@@ -18,11 +18,8 @@ pub fn human_artifact<V: ValidationView>(
     view: &V,
     parent: &ActId,
 ) -> Result<(Artifact, Metadata), acta_core::Reject> {
-    let artifact: Artifact = serde_json::from_str(raw).map_err(|error| acta_core::Reject {
-        rule: "parse.json".into(),
-        field: "$".into(),
-        detail: error.to_string(),
-    })?;
+    let value = serde_json::from_str(raw).map_err(|error| acta_core::Reject { rule: "parse.json".into(), field: "$".into(), detail: error.to_string() })?;
+    let artifact = acta_core::decode_value(value, block)?;
     validate(&artifact, block, context, projection, view, parent)?;
     Ok((
         artifact,
@@ -94,6 +91,7 @@ impl DeterministicProducer {
 
 #[async_trait]
 impl Propose for DeterministicProducer {
+    fn producer_kind(&self) -> ProducerKind { ProducerKind::Engine }
     async fn propose(
         &self,
         context: &Context,

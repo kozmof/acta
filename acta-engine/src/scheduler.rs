@@ -1,5 +1,5 @@
 use acta_boundary::{
-    aggregate_union, aggregate_vote, render_active, Propose,
+    aggregate_union, aggregate_vote, encode, parse_raw, render_active, StringPropose,
     PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION, VALIDATE_VERSION,
 };
 use acta_core::*;
@@ -137,7 +137,7 @@ pub struct Scheduler<'a, S, P, C> {
 impl<'a, S, P, C> Scheduler<'a, S, P, C>
 where
     S: ActaStore,
-    P: Propose + 'static,
+    P: StringPropose + 'static,
     C: ProposeCache,
 {
     pub fn new(
@@ -171,6 +171,7 @@ where
     }
 
     fn input_hash(
+        &self,
         block: BlockType,
         projection: &Projection,
         sample_index: Option<usize>,
@@ -182,13 +183,19 @@ where
             SERIALIZE_TEMPLATE_VERSION,
             PARSE_VERSION,
             VALIDATE_VERSION,
+            self.producer.producer_identity(),
+            self.producer.sampling_parameters(),
+            self.producer.render_token_budget(),
             sample_index,
         ))
     }
 
-    fn metadata(raw_rejected: Option<String>) -> Metadata {
+    fn metadata(&self, raw_rejected: Option<String>) -> Metadata {
         Metadata {
-            producer: ProducerKind::Mock,
+            producer: self.producer.producer_kind(),
+            model: Some(self.producer.producer_identity()),
+            sampling: Some(self.producer.sampling_parameters()),
+            token_budget: Some(self.producer.render_token_budget()),
             stages: StageVersions {
                 render: RENDER_POLICY_VERSION.into(),
                 serialize: SERIALIZE_TEMPLATE_VERSION.into(),
@@ -215,26 +222,21 @@ where
             let projection = acta_store::replay_checked(self.session, self.store, &parent)
                 .map_err(|error| super::EngineError::System(error.to_string()))?;
             let context = render_active(&projection, block);
-            let input_hash = Self::input_hash(block, &projection, sample_index);
+            let prompt = encode(&context);
+            let input_hash = self.input_hash(block, &projection, sample_index);
             let raw = if sample_index.is_none() {
                 if let Some(hit) = self.cache.get(&input_hash).await {
                     hit
                 } else {
                     self.cost_micros += 1;
-                    self.producer.propose(&context, sample_index).await?
+                    self.producer.propose_str(&prompt, sample_index).await?
                 }
             } else {
                 self.cost_micros += 1;
-                self.producer.propose(&context, sample_index).await?
+                self.producer.propose_str(&prompt, sample_index).await?
             };
-            match parse_and_validate(
-                &raw,
-                block,
-                &context,
-                &projection,
-                self.store,
-                &parent,
-            ) {
+            let decoded = parse_raw(&raw).map_err(|error| Reject { rule: "parse.json".into(), field: "$".into(), detail: error.to_string() }).and_then(|value| decode_value(value, block)).and_then(|artifact| { validate(&artifact, block, &context, &projection, self.store, &parent).map(|_| artifact) });
+            match decoded {
                 Ok(artifact) => {
                     if sample_index.is_none() { self.cache.put(input_hash.clone(), raw.clone()).await; }
                     let actum = Actum::success(
@@ -242,7 +244,7 @@ where
                         input_hash,
                         artifact,
                         None,
-                        Self::metadata(None),
+                        self.metadata(None),
                         attempts as u64,
                     );
                     append_to_branch(self.session, self.store, branch, actum.clone())?;
@@ -254,7 +256,7 @@ where
                         parent.clone(),
                         input_hash,
                         reject.clone(),
-                        Self::metadata(Some(raw)),
+                        self.metadata(Some(raw)),
                         attempts as u64,
                     );
                     self.store.append(failed)?;
@@ -287,12 +289,13 @@ where
         let projection = acta_store::replay_checked(self.session, self.store, &parent)
             .map_err(|error| super::EngineError::System(error.to_string()))?;
         let context = render_active(&projection, block);
+        let prompt = encode(&context);
         let mut tasks = Vec::with_capacity(samples);
         for sample_index in 0..samples {
             let producer = Arc::clone(&self.producer);
-            let context = context.clone();
+            let prompt = prompt.clone();
             tasks.push(tokio::spawn(async move {
-                producer.propose(&context, Some(sample_index)).await
+                producer.propose_str(&prompt, Some(sample_index)).await
             }));
         }
         self.cost_micros += samples as u64;
@@ -301,22 +304,16 @@ where
             let raw = task
                 .await
                 .map_err(|error| super::EngineError::System(error.to_string()))??;
-            let input_hash = Self::input_hash(block, &projection, Some(sample_index));
-            match parse_and_validate(
-                &raw,
-                block,
-                &context,
-                &projection,
-                self.store,
-                &parent,
-            ) {
+            let input_hash = self.input_hash(block, &projection, Some(sample_index));
+            let decoded = parse_raw(&raw).map_err(|error| Reject { rule: "parse.json".into(), field: "$".into(), detail: error.to_string() }).and_then(|value| decode_value(value, block)).and_then(|artifact| { validate(&artifact, block, &context, &projection, self.store, &parent).map(|_| artifact) });
+            match decoded {
                 Ok(artifact) => {
                     let actum = Actum::success(
                         parent.clone(),
                         input_hash,
                         artifact.clone(),
                         None,
-                        Self::metadata(None),
+                        self.metadata(None),
                         0,
                     );
                     self.store.append(actum.clone())?;
@@ -328,7 +325,7 @@ where
                         parent.clone(),
                         input_hash,
                         reject.clone(),
-                        Self::metadata(Some(raw)),
+                        self.metadata(Some(raw)),
                         0,
                     );
                     self.store.append(failed)?;
@@ -366,6 +363,12 @@ where
                 ))
             }
         };
+        let mut aggregate_context = context.clone();
+        aggregate_context.move_.block = BlockType::Aggregate;
+        aggregate_context.move_.instruction = "Join sibling artifacts.".into();
+        aggregate_context.obligations = acta_boundary::obligations(BlockType::Aggregate);
+        aggregate_context.material.extend(siblings.iter().map(|(id, artifact)| Exhibit { id: id.clone(), block: artifact.block(), content: serde_json::to_string(artifact).expect("artifact serialization"), role: ExhibitRole::TargetCandidate }));
+        validate(&aggregate, BlockType::Aggregate, &aggregate_context, &projection, self.store, &parent)?;
         let analysis = match &aggregate {
             Artifact::Aggregate(value) if strategy == Strategy::Vote => {
                 Some(analyze_vote(value))
@@ -385,7 +388,7 @@ where
             None,
             Metadata {
                 producer: ProducerKind::Engine,
-                ..Self::metadata(None)
+                ..self.metadata(None)
             },
             0,
         );
@@ -400,7 +403,7 @@ where
     }
 
     fn backtrack_target(&self, actum: &Actum) -> Option<ActId> {
-        match actum.artifact.as_ref()? {
+        match actum.artifact.as_ref()?.delegated() {
             Artifact::Critique(value) if value.severity == Severity::Fatal => {
                 self.store.parent_of(&value.target)
             }
@@ -471,7 +474,7 @@ where
                 self.session.branches.insert(branch.clone(), cursor.clone());
                 continue;
             }
-            if let Some(Artifact::Decision(decision)) = &actum.artifact {
+            if let Some(Artifact::Decision(decision)) = actum.artifact.as_ref().map(Artifact::delegated) {
                 match &decision.route {
                     Route::Continue => {}
                     Route::Halt => {

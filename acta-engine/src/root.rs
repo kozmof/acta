@@ -1,6 +1,10 @@
 mod scheduler;
+mod analysis;
+mod human;
 
 pub use scheduler::*;
+pub use analysis::*;
+pub use human::*;
 
 use acta_boundary::ProduceError;
 use acta_core::{BlockType, Reject};

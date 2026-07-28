@@ -1,0 +1,44 @@
+use crate::{parse, serialize, ProduceError, Propose};
+use acta_core::Context;
+use async_trait::async_trait;
+
+/// The actual untyped model boundary. Existing typed/mock producers receive a
+/// reconstructed Context through the blanket adapter; real producers can
+/// implement this trait directly and see only strings.
+#[async_trait]
+pub trait StringPropose: Send + Sync {
+    fn producer_kind(&self) -> acta_core::ProducerKind { acta_core::ProducerKind::Llm }
+    fn producer_identity(&self) -> String { std::any::type_name::<Self>().to_owned() }
+    fn sampling_parameters(&self) -> String { "deterministic-or-provider-default".into() }
+    fn render_token_budget(&self) -> u64 { 0 }
+    async fn propose_str(
+        &self,
+        prompt: &str,
+        sample_index: Option<usize>,
+    ) -> Result<String, ProduceError>;
+}
+
+#[async_trait]
+impl<T: Propose + Send + Sync> StringPropose for T {
+    fn producer_kind(&self) -> acta_core::ProducerKind { Propose::producer_kind(self) }
+    fn producer_identity(&self) -> String { Propose::producer_identity(self) }
+    fn sampling_parameters(&self) -> String { Propose::sampling_parameters(self) }
+    fn render_token_budget(&self) -> u64 { Propose::render_token_budget(self) }
+    async fn propose_str(
+        &self,
+        prompt: &str,
+        sample_index: Option<usize>,
+    ) -> Result<String, ProduceError> {
+        let context: Context = serde_json::from_str(prompt)
+            .map_err(|error| ProduceError::Malformed(error.to_string()))?;
+        self.propose(&context, sample_index).await
+    }
+}
+
+pub fn encode(context: &Context) -> String {
+    serialize(context)
+}
+
+pub fn parse_raw(raw: &str) -> Result<serde_json::Value, ProduceError> {
+    parse(raw)
+}

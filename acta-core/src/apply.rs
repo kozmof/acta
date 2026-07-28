@@ -29,10 +29,12 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
                 p.closed.contested.remove(target);
             }
             p.control.route = Some(x.route.clone());
+            if matches!(x.route, Route::GoTo(_)) { let count = p.control.iteration_counters.get("goto").copied().unwrap_or(0) + 1; p.control.iteration_counters.insert("goto".into(), count); }
         }
         Artifact::Aggregate(x) => {
             p = apply(&p, id, &x.result);
             p.control.pipeline_position = projection.control.pipeline_position;
+            p.control.budget_remaining = projection.control.budget_remaining;
             p.aggregations.insert(id.clone(), artifact.clone());
         }
         Artifact::Output(x) => {
@@ -40,7 +42,9 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
             p.completable = true;
         }
     }
+    p.material.insert(id.clone(), artifact.clone());
     p.control.pipeline_position += 1;
+    if let Some(remaining) = p.control.budget_remaining.as_mut() { *remaining = remaining.saturating_sub(1); }
     p
 }
 

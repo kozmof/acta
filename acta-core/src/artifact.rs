@@ -50,6 +50,7 @@ pub enum Artifact {
 }
 
 impl Artifact {
+    pub fn delegated(&self) -> &Artifact { match self { Self::Aggregate(value) => value.result.delegated(), other => other } }
     pub fn block(&self) -> BlockType {
         match self {
             Self::Thought(_) => BlockType::Thought, Self::Hypothesis(_) => BlockType::Hypothesis,
@@ -71,7 +72,7 @@ impl Artifact {
                 r.extend(x.resolves.iter().cloned());
                 if let Route::GoTo(id) = &x.route { r.insert(id.clone()); }
             }
-            Self::Aggregate(x) => r.extend(x.siblings.iter().cloned()),
+            Self::Aggregate(x) => { r.extend(x.siblings.iter().cloned()); r.extend(x.result.references()); }
             Self::Output(x) => r.extend(x.grounds.iter().cloned()),
             _ => {}
         }

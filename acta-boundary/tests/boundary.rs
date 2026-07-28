@@ -14,10 +14,7 @@ impl ValidationView for View {
 #[test]
 fn render_selects_active_target_candidates() {
     let id = ActId("claim".into());
-    let mut p = Projection::new("goal");
-    p.active.claims.insert(id.clone(), Artifact::Claim(Claim {
-        statement: "statement".into(), refuted_by: "counter".into(),
-    }));
+    let p = apply(&Projection::new("goal"), &id, &Artifact::Claim(Claim { statement: "statement".into(), refuted_by: "counter".into() }));
     let context = render_active(&p, BlockType::Critique);
     assert_eq!(context.material.len(), 1);
     assert_eq!(context.material[0].id, id);
