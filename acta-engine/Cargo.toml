@@ -3,10 +3,13 @@ name = "acta-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+[lib]
+path = "src/root.rs"
 [dependencies]
 acta-core = { path = "../acta-core" }
 acta-store = { path = "../acta-store" }
 acta-boundary = { path = "../acta-boundary" }
 tokio.workspace = true
 thiserror.workspace = true
+async-trait.workspace = true
 serde_json.workspace = true

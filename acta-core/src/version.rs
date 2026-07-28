@@ -9,6 +9,7 @@ pub fn canonical_json<T: Serialize>(value: &T) -> String {
         match v {
             Value::Object(map) => Value::Object(map.into_iter().map(|(k, v)| (k, sorted(v))).collect()),
             Value::Array(xs) => Value::Array(xs.into_iter().map(sorted).collect()),
+            Value::Number(number) if number.is_f64() => panic!("floating-point values are forbidden in content-addressed data"),
             x => x,
         }
     }

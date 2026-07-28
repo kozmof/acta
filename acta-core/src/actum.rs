@@ -9,6 +9,8 @@ use std::fmt;
 pub struct ActId(pub String);
 impl ActId {
     pub fn root() -> Self { Self("root".into()) }
+    pub fn from_content<T: serde::Serialize>(value: &T) -> Self { Self(canonical_hash(value)) }
+    pub fn is_content_hash(&self) -> bool { self.0.len() == 64 && self.0.bytes().all(|byte| byte.is_ascii_hexdigit()) }
 }
 impl fmt::Display for ActId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { self.0.fmt(f) }
@@ -62,16 +64,19 @@ pub struct Actum {
 impl Actum {
     pub fn success(parent: ActId, input_hash: String, artifact: Artifact, supersedes: Option<ActId>, metadata: Metadata, timestamp_ms: u64) -> Self {
         let references = artifact.references();
-        let mut value = serde_json::json!({
+        let value = serde_json::json!({
             "parent": parent, "input_hash": input_hash, "artifact": artifact,
             "supersedes": supersedes, "metadata": metadata, "timestamp_ms": timestamp_ms,
             "execution": "success"
         });
         let id = ActId(canonical_hash(&value));
-        value = serde_json::Value::Null;
-        drop(value);
         Self { id, parent, references, input_hash, artifact: Some(artifact), supersedes,
             metadata, timestamp_ms, execution: Execution::Success }
+    }
+    pub fn failure(parent: ActId, input_hash: String, reject: crate::Reject, metadata: Metadata, timestamp_ms: u64) -> Self {
+        let execution = Execution::Failure { rule: reject.rule, field: reject.field, detail: reject.detail };
+        let id = ActId(canonical_hash(&(&parent, &input_hash, &metadata, timestamp_ms, &execution)));
+        Self { id, parent, references: BTreeSet::new(), input_hash, artifact: None, supersedes: None, metadata, timestamp_ms, execution }
     }
     pub fn block(&self) -> Option<BlockType> { self.artifact.as_ref().map(Artifact::block) }
 }

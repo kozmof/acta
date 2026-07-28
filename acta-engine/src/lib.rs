@@ -1,3 +1,5 @@
+mod scheduler;
+pub use scheduler::*;
 use acta_boundary::{render,Propose,ProduceError};
 use acta_core::*;
 use acta_store::{ActaStore,StoreError};
@@ -19,14 +21,14 @@ impl Pipeline{pub fn type_check(&self)->Result<(),EngineError>{let mut c=Caps::d
 #[derive(Debug,thiserror::Error)]pub enum EngineError{
     #[error("pipeline is ill-typed at {0:?}")]IllTyped(BlockType),#[error("budget must be finite and non-zero")]InvalidBudget,
     #[error("budget exhausted")]BudgetExhausted,#[error(transparent)]Produce(#[from]ProduceError),
-    #[error(transparent)]Reject(#[from]Reject),#[error(transparent)]Store(#[from]StoreError),#[error("fan-out requires samples")]EmptyFanOut,
+    #[error(transparent)]Reject(#[from]Reject),#[error(transparent)]Store(#[from]StoreError),#[error("fan-out requires samples")]EmptyFanOut,#[error("system error: {0}")]System(String),
 }
 #[derive(Default)]pub struct MemoCache(Mutex<BTreeMap<String,String>>);
 impl MemoCache{pub fn get(&self,k:&str)->Option<String>{self.0.lock().unwrap().get(k).cloned()}pub fn put(&self,k:String,v:String){self.0.lock().unwrap().insert(k,v);}}
 pub struct Engine<'a,S,P>{pub store:&'a mut S,pub producer:&'a P,pub cache:&'a MemoCache,pub budget:Budget,started:Instant,used:u64,cost:u64}
 impl<'a,S:ActaStore,P:Propose>Engine<'a,S,P>{
  pub fn new(store:&'a mut S,producer:&'a P,cache:&'a MemoCache,budget:Budget)->Self{Self{store,producer,cache,budget,started:Instant::now(),used:0,cost:0}}
- fn gate(&self)->Result<(),EngineError>{if self.used>=self.budget.max_acta||self.cost>=self.budget.cost_ceiling_micros||self.started.elapsed()>=self.budget.wall_clock{Err(EngineError::BudgetExhausted)}else{Ok(())}}
+ fn gate(&self)->Result<(),EngineError>{if self.used>=self.budget.max_acta||(self.budget.cost_ceiling_micros > 0 && self.cost >= self.budget.cost_ceiling_micros)||self.started.elapsed()>=self.budget.wall_clock{Err(EngineError::BudgetExhausted)}else{Ok(())}}
  fn exhibits(&self,parent:&ActId)->Vec<Exhibit>{parent_path(self.store,parent).unwrap_or_default().into_iter().filter_map(|a|{let artifact=a.artifact?;Some(Exhibit{id:a.id,block:artifact.block(),content:serde_json::to_string(&artifact).ok()?,role:ExhibitRole::TargetCandidate})}).collect()}
  pub async fn execute_block(&mut self,root:&Projection,parent:ActId,block:BlockType,sample:Option<usize>)->Result<Actum,EngineError>{
     self.gate()?;let p=project(self.store,root,&parent).expect("valid path");let ctx=render(&p,block,|_|self.exhibits(&parent));
