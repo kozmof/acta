@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+  "acta-core",
+  "acta-store",
+  "acta-boundary",
+  "acta-engine",
+  "acta-cli",
+  "lector",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+async-trait = "0.1"
+blake3 = "1"
+im = { version = "15", features = ["serde"] }
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+

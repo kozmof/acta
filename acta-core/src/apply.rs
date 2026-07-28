@@ -1,0 +1,64 @@
+use crate::*;
+
+pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projection {
+    let mut p = projection.clone();
+    match artifact {
+        Artifact::Thought(_) => {}
+        Artifact::Hypothesis(_) => { p.active.hypotheses.insert(id.clone(), artifact.clone()); }
+        Artifact::Claim(_) => { p.active.claims.insert(id.clone(), artifact.clone()); }
+        Artifact::Assumption(_) => { p.active.assumptions.insert(id.clone(), artifact.clone()); }
+        Artifact::Critique(x) => match x.severity {
+            Severity::Weakening => { p.closed.contested.insert(x.target.clone()); }
+            Severity::Fatal => close_refuted(&mut p, &x.target),
+        },
+        Artifact::CounterExample(x) => close_refuted(&mut p, &x.target),
+        Artifact::Test(x) => { p.pending_tests.insert(id.clone(), x.target.clone()); }
+        Artifact::Evidence(x) => {
+            p.active.evidence.insert(id.clone(), artifact.clone());
+            match x.outcome {
+                Outcome::Pass => { p.pending_tests.remove(&x.test); p.passed_tests.insert(x.test.clone()); }
+                Outcome::Fail => { p.pending_tests.remove(&x.test); p.closed.failed_tests.insert(x.test.clone()); }
+                Outcome::Inconclusive => { p.inconclusive_tests.insert(x.test.clone()); }
+            }
+        }
+        Artifact::Decision(x) => {
+            p.active.decisions.insert(id.clone(), artifact.clone());
+            for target in &x.resolves {
+                remove_commitment(&mut p, target);
+                p.closed.resolved.insert(target.clone());
+                p.closed.contested.remove(target);
+            }
+            p.control.route = Some(x.route.clone());
+        }
+        Artifact::Aggregate(x) => {
+            p = apply(&p, id, &x.result);
+            p.control.pipeline_position = projection.control.pipeline_position;
+            p.aggregations.insert(id.clone(), artifact.clone());
+        }
+        Artifact::Output(x) => {
+            p.outputs.insert(id.clone(), x.deliverable.clone());
+            p.completable = true;
+        }
+    }
+    p.control.pipeline_position += 1;
+    p
+}
+
+pub fn apply_actum(projection: &Projection, actum: &Actum) -> Projection {
+    let Some(artifact) = &actum.artifact else { return projection.clone() };
+    let mut p = apply(projection, &actum.id, artifact);
+    if let Some(old) = &actum.supersedes {
+        remove_commitment(&mut p, old);
+        p.active.evidence.remove(old);
+        p.active.decisions.remove(old);
+        p.closed.superseded.insert(old.clone());
+    }
+    p
+}
+fn remove_commitment(p: &mut Projection, id: &ActId) {
+    p.active.claims.remove(id); p.active.assumptions.remove(id); p.active.hypotheses.remove(id);
+}
+fn close_refuted(p: &mut Projection, id: &ActId) {
+    remove_commitment(p, id); p.closed.contested.remove(id); p.closed.refuted.insert(id.clone());
+}
+

@@ -1,0 +1,12 @@
+[package]
+name = "acta-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[[bin]]
+name = "acta"
+path = "src/main.rs"
+[dependencies]
+acta-core = { path = "../acta-core" }
+acta-store = { path = "../acta-store" }
+serde_json.workspace = true

@@ -1,0 +1,78 @@
+use crate::{canonical_hash, Artifact, BlockType};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fmt;
+
+#[derive(Clone, Debug, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ActId(pub String);
+impl ActId {
+    pub fn root() -> Self { Self("root".into()) }
+}
+impl fmt::Display for ActId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { self.0.fmt(f) }
+}
+
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProducerKind { Llm, Human, Tool, Engine, Mock }
+
+#[derive(Clone, Debug, Default, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+pub struct StageVersions {
+    pub render: String, pub serialize: String, pub parse: String, pub validate: String,
+}
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall { pub name: String, pub input: String, pub pinned_result: String }
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+pub struct Metadata {
+    pub producer: ProducerKind,
+    pub model: Option<String>,
+    pub sampling: Option<String>,
+    pub stages: StageVersions,
+    pub token_budget: Option<u64>,
+    pub raw_rejected: Option<String>,
+    #[serde(default)] pub tool_calls: Vec<ToolCall>,
+    pub cost_micros: u64,
+    pub latency_ms: u64,
+}
+impl Default for Metadata {
+    fn default() -> Self {
+        Self { producer: ProducerKind::Engine, model: None, sampling: None,
+            stages: StageVersions::default(), token_budget: None, raw_rejected: None,
+            tool_calls: vec![], cost_micros: 0, latency_ms: 0 }
+    }
+}
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Execution { Success, Failure { rule: String, field: String, detail: String } }
+
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+pub struct Actum {
+    pub id: ActId,
+    pub parent: ActId,
+    pub references: BTreeSet<ActId>,
+    pub input_hash: String,
+    pub artifact: Option<Artifact>,
+    pub supersedes: Option<ActId>,
+    pub metadata: Metadata,
+    pub timestamp_ms: u64,
+    pub execution: Execution,
+}
+impl Actum {
+    pub fn success(parent: ActId, input_hash: String, artifact: Artifact, supersedes: Option<ActId>, metadata: Metadata, timestamp_ms: u64) -> Self {
+        let references = artifact.references();
+        let mut value = serde_json::json!({
+            "parent": parent, "input_hash": input_hash, "artifact": artifact,
+            "supersedes": supersedes, "metadata": metadata, "timestamp_ms": timestamp_ms,
+            "execution": "success"
+        });
+        let id = ActId(canonical_hash(&value));
+        value = serde_json::Value::Null;
+        drop(value);
+        Self { id, parent, references, input_hash, artifact: Some(artifact), supersedes,
+            metadata, timestamp_ms, execution: Execution::Success }
+    }
+    pub fn block(&self) -> Option<BlockType> { self.artifact.as_ref().map(Artifact::block) }
+}
+

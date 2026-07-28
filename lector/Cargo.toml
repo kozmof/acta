@@ -1,0 +1,8 @@
+[package]
+name = "lector"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[[bin]]
+name = "lector"
+path = "src/main.rs"
