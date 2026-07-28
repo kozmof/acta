@@ -69,10 +69,9 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
             p.completable = true;
         }
     }
-    // Aggregates are recorded separately, while their delegated result is the
-    // material downstream blocks consume. A vote over Decisions must remain
-    // renderable as a Decision for Output.
-    p.material.insert(id.clone(), artifact.delegated().clone());
+    // Delegation controls projection effects, but never changes the outer
+    // actum's reference type.
+    p.material.insert(id.clone(), artifact.clone());
     p.control.pipeline_position += 1;
     if let Some(remaining) = p.control.budget_remaining.as_mut() {
         *remaining = remaining.saturating_sub(1);
@@ -82,7 +81,11 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
 
 pub fn apply_actum(projection: &Projection, actum: &Actum) -> Projection {
     let Some(artifact) = &actum.artifact else {
-        return projection.clone();
+        let mut p = projection.clone();
+        if let Some(remaining) = p.control.budget_remaining.as_mut() {
+            *remaining = remaining.saturating_sub(1);
+        }
+        return p;
     };
     let mut p = apply(projection, &actum.id, artifact);
     if let Some(old) = &actum.supersedes {

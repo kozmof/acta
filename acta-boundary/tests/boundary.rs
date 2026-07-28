@@ -94,3 +94,26 @@ fn deterministic_union_combines_all_evidence_content() {
     assert!(result.source.contains("source-a"));
     assert!(result.source.contains("source-b"));
 }
+
+#[test]
+fn budgeted_render_limits_material_and_preserves_target_priority() {
+    let mut p = Projection::new("goal");
+    let background = ActId("background".into());
+    let target = ActId("target".into());
+    p.material.insert(
+        background,
+        Artifact::Thought(Thought {
+            text: "x".repeat(100),
+        }),
+    );
+    let claim = Artifact::Claim(Claim {
+        statement: "important".into(),
+        refuted_by: "counter".into(),
+    });
+    p.material.insert(target.clone(), claim.clone());
+    p.active.claims.insert(target.clone(), claim);
+    let context = render_active_budgeted(&p, BlockType::Critique, 4);
+    assert_eq!(context.material.len(), 1);
+    assert_eq!(context.material[0].id, target);
+    assert!(context.material[0].content.len() <= 16);
+}

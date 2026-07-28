@@ -2,7 +2,7 @@ use crate::{instruction, obligations};
 use acta_core::{Artifact, BlockType, Context, Exhibit, ExhibitRole, Move, Projection};
 use std::collections::BTreeSet;
 
-pub const RENDER_POLICY_VERSION: &str = "ancestor-material-v2";
+pub const RENDER_POLICY_VERSION: &str = "ancestor-material-v3-budgeted";
 pub const SERIALIZE_TEMPLATE_VERSION: &str = "artifact-wire-json-v2";
 pub const PARSE_VERSION: &str = "serde-json-v2";
 pub const VALIDATE_VERSION: &str = "spec-v3.0-v2";
@@ -54,6 +54,14 @@ fn relevant(block: BlockType, artifact: &Artifact) -> bool {
 }
 
 pub fn render_active(projection: &Projection, block: BlockType) -> Context {
+    render_active_budgeted(projection, block, 0)
+}
+
+pub fn render_active_budgeted(
+    projection: &Projection,
+    block: BlockType,
+    token_budget: u64,
+) -> Context {
     let mut seen = BTreeSet::new();
     let material = projection
         .material
@@ -70,7 +78,8 @@ pub fn render_active(projection: &Projection, block: BlockType) -> Context {
                 ExhibitRole::Background
             },
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let material = limit_material(material, token_budget);
     Context {
         goal: projection.goal.clone(),
         move_: Move {
@@ -82,14 +91,38 @@ pub fn render_active(projection: &Projection, block: BlockType) -> Context {
     }
 }
 
+fn limit_material(mut material: Vec<Exhibit>, token_budget: u64) -> Vec<Exhibit> {
+    if token_budget == 0 {
+        return material;
+    }
+    material.sort_by_key(|item| match item.role {
+        ExhibitRole::TargetCandidate => 0,
+        ExhibitRole::Background => 1,
+    });
+    let mut remaining = token_budget.saturating_mul(4) as usize;
+    let mut selected = Vec::new();
+    for mut item in material {
+        if remaining == 0 {
+            break;
+        }
+        if item.content.len() > remaining {
+            item.content.truncate(remaining);
+        }
+        remaining = remaining.saturating_sub(item.content.len());
+        selected.push(item);
+    }
+    selected
+}
+
 /// Reconstruct a historical context using the policy recorded on an actum.
 pub fn render_active_versioned(
     projection: &Projection,
     block: BlockType,
     version: &str,
+    token_budget: u64,
 ) -> Result<Context, UnsupportedRenderPolicy> {
     match version {
-        RENDER_POLICY_VERSION => Ok(render_active(projection, block)),
+        RENDER_POLICY_VERSION => Ok(render_active_budgeted(projection, block, token_budget)),
         other => Err(UnsupportedRenderPolicy(other.to_owned())),
     }
 }

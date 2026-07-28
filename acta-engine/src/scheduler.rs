@@ -1,5 +1,5 @@
 use acta_boundary::{
-    aggregate_rank, aggregate_union, aggregate_vote, encode, parse_raw, render_active,
+    aggregate_rank, aggregate_union, aggregate_vote, encode, parse_raw, render_active_budgeted,
     StringProposal, StringPropose, PARSE_VERSION, RENDER_POLICY_VERSION,
     SERIALIZE_TEMPLATE_VERSION, VALIDATE_VERSION,
 };
@@ -91,6 +91,7 @@ impl PipelineGraph {
 
 #[derive(Clone, Debug, Default)]
 struct SymbolicProjection {
+    any_material: bool,
     thought: bool,
     claim: bool,
     hypothesis: bool,
@@ -153,13 +154,14 @@ impl ExecutablePipeline {
                 BlockType::Critique => p.claim || p.hypothesis || p.assumption,
                 BlockType::CounterExample | BlockType::Test => p.claim || p.hypothesis,
                 BlockType::Evidence => p.pending_test,
-                BlockType::Decision => true,
+                BlockType::Decision => p.any_material,
                 BlockType::Aggregate => false,
                 BlockType::Output => p.decision,
             };
             if !legal {
                 return Err(super::EngineError::IllTyped(block));
             }
+            p.any_material = true;
             match block {
                 BlockType::Thought => p.thought = true,
                 BlockType::Hypothesis => p.hypothesis = true,
@@ -371,7 +373,8 @@ where
             self.gate(budget)?;
             let projection = acta_store::replay_checked(self.session, self.store, &parent)
                 .map_err(|error| super::EngineError::System(error.to_string()))?;
-            let context = render_active(&projection, block);
+            let context =
+                render_active_budgeted(&projection, block, self.producer.render_token_budget());
             let prompt = encode(&context);
             let input_hash = self.input_hash(block, &projection, sample_index);
             let call_started = Instant::now();
@@ -380,18 +383,22 @@ where
                 if let Some(hit) = self.cache.get(&input_hash).await {
                     hit
                 } else {
-                    self.cost_micros += 1;
-                    call_cost = 1;
-                    self.producer
+                    let proposal = self
+                        .producer
                         .propose_with_metadata(&prompt, sample_index)
-                        .await?
+                        .await?;
+                    call_cost = proposal.cost_micros;
+                    self.cost_micros = self.cost_micros.saturating_add(call_cost);
+                    proposal
                 }
             } else {
-                self.cost_micros += 1;
-                call_cost = 1;
-                self.producer
+                let proposal = self
+                    .producer
                     .propose_with_metadata(&prompt, sample_index)
-                    .await?
+                    .await?;
+                call_cost = proposal.cost_micros;
+                self.cost_micros = self.cost_micros.saturating_add(call_cost);
+                proposal
             };
             let call_latency = call_started.elapsed().as_millis() as u64;
             let decoded = parse_raw(&proposal.raw)
@@ -432,6 +439,7 @@ where
                     let failed = Actum::failure(
                         parent.clone(),
                         input_hash,
+                        block,
                         reject.clone(),
                         self.metadata(
                             Some(proposal.raw),
@@ -453,104 +461,6 @@ where
         }
     }
 
-    async fn propose_commuting(
-        &mut self,
-        parent: ActId,
-        blocks: &[BlockType],
-        budget: &super::Budget,
-    ) -> Result<Actum, super::EngineError> {
-        let projection = acta_store::replay_checked(self.session, self.store, &parent)
-            .map_err(|error| super::EngineError::System(error.to_string()))?;
-        if self.successful + self.failed + blocks.len() as u64 > budget.max_acta {
-            return Err(super::EngineError::BudgetExhausted);
-        }
-        let mut tasks = Vec::with_capacity(blocks.len());
-        let mut misses = 0_u64;
-        for block in blocks.iter().copied() {
-            let producer = Arc::clone(&self.producer);
-            let context = render_active(&projection, block);
-            let prompt = encode(&context);
-            let input_hash = self.input_hash(block, &projection, None);
-            let cached = self.cache.get(&input_hash).await;
-            let is_miss = cached.is_none();
-            if is_miss {
-                misses += 1;
-            }
-            tasks.push((
-                block,
-                context,
-                input_hash,
-                is_miss,
-                tokio::spawn(async move {
-                    match cached {
-                        Some(raw) => Ok(raw),
-                        None => producer.propose_with_metadata(&prompt, None).await,
-                    }
-                }),
-            ));
-        }
-        if budget.cost_ceiling_micros > 0 && self.cost_micros + misses > budget.cost_ceiling_micros
-        {
-            return Err(super::EngineError::BudgetExhausted);
-        }
-        self.cost_micros += misses;
-        let mut cursor = parent.clone();
-        let mut last = None;
-        for (block, context, input_hash, is_miss, task) in tasks {
-            let proposal = task
-                .await
-                .map_err(|error| super::EngineError::System(error.to_string()))??;
-            let decoded = parse_raw(&proposal.raw)
-                .map_err(|error| Reject {
-                    rule: "parse.json".into(),
-                    field: "$".into(),
-                    detail: error.to_string(),
-                })
-                .and_then(|value| decode_value(value, block))
-                .and_then(|artifact| {
-                    validate(&artifact, block, &context, &projection, self.store, &parent)
-                        .map(|_| artifact)
-                });
-            let artifact = match decoded {
-                Ok(artifact) => artifact,
-                Err(reject) => {
-                    let failed = Actum::failure(
-                        parent.clone(),
-                        input_hash,
-                        reject.clone(),
-                        self.metadata(
-                            Some(proposal.raw),
-                            0,
-                            u64::from(is_miss),
-                            0,
-                            proposal.tool_calls,
-                        ),
-                        now_ms(),
-                    );
-                    self.store.append(failed)?;
-                    self.failed += 1;
-                    return Err(super::EngineError::Reject(reject));
-                }
-            };
-            if is_miss {
-                self.cache.put(input_hash.clone(), proposal.clone()).await;
-            }
-            let actum = Actum::success(
-                cursor,
-                input_hash,
-                artifact,
-                None,
-                self.metadata(None, 0, u64::from(is_miss), 0, proposal.tool_calls),
-                now_ms(),
-            );
-            self.store.append(actum.clone())?;
-            self.successful += 1;
-            cursor = actum.id.clone();
-            last = Some(actum);
-        }
-        last.ok_or_else(|| super::EngineError::System("empty commuting segment".into()))
-    }
-
     async fn fan_out(
         &mut self,
         parent: ActId,
@@ -566,14 +476,10 @@ where
         if self.successful + self.failed + samples as u64 + 1 > budget.max_acta {
             return Err(super::EngineError::BudgetExhausted);
         }
-        if budget.cost_ceiling_micros > 0
-            && self.cost_micros + samples as u64 > budget.cost_ceiling_micros
-        {
-            return Err(super::EngineError::BudgetExhausted);
-        }
         let projection = acta_store::replay_checked(self.session, self.store, &parent)
             .map_err(|error| super::EngineError::System(error.to_string()))?;
-        let context = render_active(&projection, block);
+        let context =
+            render_active_budgeted(&projection, block, self.producer.render_token_budget());
         let prompt = encode(&context);
         let fanout_started = Instant::now();
         let mut tasks = Vec::with_capacity(samples);
@@ -586,12 +492,13 @@ where
                     .await
             }));
         }
-        self.cost_micros += samples as u64;
         let mut siblings = Vec::with_capacity(samples);
         for (sample_index, task) in tasks.into_iter().enumerate() {
             let proposal = task
                 .await
                 .map_err(|error| super::EngineError::System(error.to_string()))??;
+            let call_cost = proposal.cost_micros;
+            self.cost_micros = self.cost_micros.saturating_add(call_cost);
             let call_latency = fanout_started.elapsed().as_millis() as u64;
             let input_hash = self.input_hash(block, &projection, Some(sample_index));
             let decoded = parse_raw(&proposal.raw)
@@ -612,7 +519,7 @@ where
                         input_hash,
                         artifact.clone(),
                         None,
-                        self.metadata(None, 0, 1, call_latency, proposal.tool_calls),
+                        self.metadata(None, 0, call_cost, call_latency, proposal.tool_calls),
                         now_ms(),
                     );
                     self.store.append(actum.clone())?;
@@ -623,8 +530,15 @@ where
                     let failed = Actum::failure(
                         parent.clone(),
                         input_hash,
+                        block,
                         reject.clone(),
-                        self.metadata(Some(proposal.raw), 0, 1, call_latency, proposal.tool_calls),
+                        self.metadata(
+                            Some(proposal.raw),
+                            0,
+                            call_cost,
+                            call_latency,
+                            proposal.tool_calls,
+                        ),
                         now_ms(),
                     );
                     self.store.append(failed)?;
@@ -726,7 +640,8 @@ where
                         .producer
                         .propose_with_metadata(&encode(&synthesis_context), None)
                         .await?;
-                    self.cost_micros += 1;
+                    let proposal_cost = proposal.cost_micros;
+                    self.cost_micros = self.cost_micros.saturating_add(proposal_cost);
                     let latency = started.elapsed().as_millis() as u64;
                     let decoded = parse_raw(&proposal.raw)
                         .map_err(|error| Reject {
@@ -765,7 +680,7 @@ where
                         });
                     match decoded {
                         Ok(artifact) => {
-                            aggregate_cost = 1;
+                            aggregate_cost = proposal_cost;
                             aggregate_latency = latency;
                             aggregate_producer = self.producer.producer_kind();
                             aggregate_tool_calls = proposal.tool_calls;
@@ -781,11 +696,12 @@ where
                             let failed = Actum::failure(
                                 parent.clone(),
                                 input_hash,
+                                BlockType::Aggregate,
                                 reject.clone(),
                                 self.metadata(
                                     Some(proposal.raw),
                                     attempt as u64,
-                                    1,
+                                    proposal_cost,
                                     latency,
                                     proposal.tool_calls,
                                 ),
@@ -872,6 +788,9 @@ where
         pipeline: &ExecutablePipeline,
     ) -> Result<RunReport, super::EngineError> {
         pipeline.validate()?;
+        if self.session.root.control.budget_remaining.is_none() {
+            self.session.root.control.budget_remaining = Some(pipeline.budget.max_acta);
+        }
         self.session
             .verify_version()
             .map_err(super::EngineError::System)?;
@@ -932,60 +851,37 @@ where
                 break;
             };
             self.gate(&pipeline.budget)?;
-            let commuting = nodes[node_index..]
-                .iter()
-                .map_while(|candidate| match candidate {
-                    PipelineNode::Block(block) if block.commutes() => {
-                        let precondition = match block {
-                            BlockType::Thought | BlockType::Assumption => true,
-                            BlockType::Hypothesis => projection
-                                .material
-                                .values()
-                                .any(|artifact| matches!(artifact, Artifact::Thought(_))),
-                            BlockType::Evidence => !projection.pending_tests.is_empty(),
-                            _ => false,
-                        };
-                        precondition.then_some(*block)
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            let actum = if commuting.len() > 1 {
-                self.propose_commuting(cursor.clone(), &commuting, &pipeline.budget)
+            let actum = match node {
+                PipelineNode::Block(block) => {
+                    self.propose_one(
+                        cursor.clone(),
+                        *block,
+                        None,
+                        0,
+                        pipeline.max_retries,
+                        &pipeline.budget,
+                    )
                     .await?
-            } else {
-                match node {
-                    PipelineNode::Block(block) => {
-                        self.propose_one(
+                }
+                PipelineNode::FanOut {
+                    block,
+                    samples,
+                    strategy,
+                } => {
+                    let (aggregate, analysis) = self
+                        .fan_out(
                             cursor.clone(),
-                            *block,
-                            None,
-                            0,
+                            (*block, *samples, strategy.clone()),
                             pipeline.max_retries,
                             &pipeline.budget,
                         )
-                        .await?
+                        .await?;
+                    if let Some(analysis) = analysis {
+                        analyses.push(analysis);
                     }
-                    PipelineNode::FanOut {
-                        block,
-                        samples,
-                        strategy,
-                    } => {
-                        let (aggregate, analysis) = self
-                            .fan_out(
-                                cursor.clone(),
-                                (*block, *samples, strategy.clone()),
-                                pipeline.max_retries,
-                                &pipeline.budget,
-                            )
-                            .await?;
-                        if let Some(analysis) = analysis {
-                            analyses.push(analysis);
-                        }
-                        aggregate
-                    }
-                    PipelineNode::SubPipeline(_) => unreachable!("sub-pipelines are flattened"),
+                    aggregate
                 }
+                PipelineNode::SubPipeline(_) => unreachable!("sub-pipelines are flattened"),
             };
             acta_store::advance_branch(self.session, &branch, &actum);
             cursor = actum.id.clone();

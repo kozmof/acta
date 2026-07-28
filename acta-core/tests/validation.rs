@@ -217,3 +217,29 @@ fn aggregate_strategy_contracts_are_enforced() {
     .unwrap_err();
     assert_eq!(error.rule, "aggregate.strategy");
 }
+
+#[test]
+fn output_grounds_require_actual_decision_acta() {
+    let aggregate_id = id("aggregate");
+    let view = View {
+        blocks: BTreeMap::from([(aggregate_id.clone(), BlockType::Aggregate)]),
+        ..View::default()
+    };
+    let artifact = Artifact::Output(Output {
+        deliverable: "answer".into(),
+        grounds: vec![aggregate_id.clone()],
+    });
+    let error = validate(
+        &artifact,
+        BlockType::Output,
+        &context(
+            BlockType::Output,
+            vec![(aggregate_id, BlockType::Aggregate)],
+        ),
+        &Projection::new("goal"),
+        &view,
+        &ActId::root(),
+    )
+    .unwrap_err();
+    assert_eq!(error.rule, "ref.type");
+}

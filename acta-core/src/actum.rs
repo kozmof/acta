@@ -85,6 +85,7 @@ impl Default for Metadata {
 pub enum Execution {
     Success,
     Failure {
+        block: BlockType,
         rule: String,
         field: String,
         detail: String,
@@ -134,11 +135,13 @@ impl Actum {
     pub fn failure(
         parent: ActId,
         input_hash: String,
+        block: BlockType,
         reject: crate::Reject,
         metadata: Metadata,
         timestamp_ms: u64,
     ) -> Self {
         let execution = Execution::Failure {
+            block,
             rule: reject.rule,
             field: reject.field,
             detail: reject.detail,
@@ -163,6 +166,12 @@ impl Actum {
         }
     }
     pub fn block(&self) -> Option<BlockType> {
-        self.artifact.as_ref().map(Artifact::block)
+        self.artifact
+            .as_ref()
+            .map(Artifact::block)
+            .or(match self.execution {
+                Execution::Failure { block, .. } => Some(block),
+                Execution::Success => None,
+            })
     }
 }

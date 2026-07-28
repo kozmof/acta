@@ -25,8 +25,12 @@ pub fn visibility_cone<V: TraceView>(
             let Ok(projection) = project(view, root, &actum.parent) else {
                 continue;
             };
-            let context =
-                render_active_versioned(&projection, block, &actum.metadata.stages.render)?;
+            let context = render_active_versioned(
+                &projection,
+                block,
+                &actum.metadata.stages.render,
+                actum.metadata.token_budget.unwrap_or(0),
+            )?;
             if context.material.iter().any(|item| cone.contains(&item.id)) {
                 cone.insert(id.clone());
             }

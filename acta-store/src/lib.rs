@@ -155,7 +155,9 @@ impl TraceView for MemoryStore {
 }
 impl ValidationView for MemoryStore {
     fn block_of(&self, id: &ActId) -> Option<BlockType> {
-        self.acta.get(id).and_then(Actum::block)
+        self.acta
+            .get(id)
+            .and_then(|actum| actum.artifact.as_ref().map(Artifact::block))
     }
     fn parent_of(&self, id: &ActId) -> Option<ActId> {
         self.acta.get(id).map(|a| a.parent.clone())

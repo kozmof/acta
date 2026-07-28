@@ -47,6 +47,7 @@ async fn rejection_is_recorded_then_bounded_retry_succeeds() {
         .find(|actum| matches!(actum.execution, Execution::Success))
         .unwrap();
     assert_eq!(failed.metadata.retry_count, 0);
+    assert_eq!(failed.block(), Some(BlockType::Thought));
     assert_eq!(succeeded.metadata.retry_count, 1);
     assert!(store.acta().all(|actum| actum.timestamp_ms > 0));
     assert_eq!(
@@ -54,7 +55,7 @@ async fn rejection_is_recorded_then_bounded_retry_succeeds() {
             .acta()
             .map(|actum| actum.metadata.cost_micros)
             .sum::<u64>(),
-        2
+        0
     );
 }
 

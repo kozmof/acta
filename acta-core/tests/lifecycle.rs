@@ -117,7 +117,7 @@ fn aggregate_delegates_and_advances_once() {
     assert!(p.aggregations.contains_key(&id("aggregate")));
     assert!(matches!(
         p.material.get(&id("aggregate")),
-        Some(Artifact::Decision(_))
+        Some(Artifact::Aggregate(_))
     ));
     assert!(matches!(
         p.active.decisions.get(&id("aggregate")),

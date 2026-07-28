@@ -84,3 +84,16 @@ fn pipeline_graph_topologically_orders_dependencies_and_rejects_cycles() {
         Err(EngineError::InvalidPipelineGraph(_))
     ));
 }
+
+#[test]
+fn decision_requires_prior_reasoning_material() {
+    let pipeline = ExecutablePipeline {
+        nodes: vec![PipelineNode::Block(BlockType::Decision)],
+        budget: Budget::bounded(1, 0, Duration::from_secs(1)).unwrap(),
+        max_retries: 0,
+    };
+    assert!(matches!(
+        pipeline.validate(),
+        Err(EngineError::IllTyped(BlockType::Decision))
+    ));
+}

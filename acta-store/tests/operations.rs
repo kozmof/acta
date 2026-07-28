@@ -184,3 +184,59 @@ fn merge_conflicts_are_semantic_not_block_name_based() {
     assert_eq!(conflicts[0].left_block, BlockType::Critique);
     assert_eq!(conflicts[0].right_block, BlockType::Decision);
 }
+
+#[test]
+fn commuting_merge_commits_new_parented_acta() {
+    let mut store = MemoryStore::new();
+    let left = Actum::success(
+        ActId::root(),
+        "left".into(),
+        Artifact::Thought(Thought {
+            text: "left".into(),
+        }),
+        None,
+        Metadata::default(),
+        1,
+    );
+    let right = Actum::success(
+        ActId::root(),
+        "right".into(),
+        Artifact::Thought(Thought {
+            text: "right".into(),
+        }),
+        None,
+        Metadata::default(),
+        2,
+    );
+    store.append(left.clone()).unwrap();
+    store.append(right.clone()).unwrap();
+    let committed = merge_commuting_suffix(
+        &mut store,
+        &Projection::new("goal"),
+        &left.id,
+        &right.id,
+        &ActId::root(),
+    )
+    .unwrap();
+    assert_eq!(committed.len(), 1);
+    assert_eq!(committed[0].parent, left.id);
+    assert_ne!(committed[0].id, right.id);
+    let merged = project(&store, &Projection::new("goal"), &committed[0].id).unwrap();
+    assert_eq!(merged.material.len(), 2);
+}
+
+#[test]
+fn commuting_merge_rejects_non_commuting_suffix() {
+    let mut store = MemoryStore::new();
+    let source = claim(ActId::root(), "source");
+    store.append(source.clone()).unwrap();
+    let error = merge_commuting_suffix(
+        &mut store,
+        &Projection::new("goal"),
+        &ActId::root(),
+        &source.id,
+        &ActId::root(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, MergeError::NonCommuting(id) if id == source.id));
+}

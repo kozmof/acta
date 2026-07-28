@@ -1,7 +1,7 @@
 use crate::ActaStore;
 use acta_core::{
-    apply_actum, parent_path, validate, ActId, Actum, BlockType, Context, Exhibit, ExhibitRole,
-    FoldError, Move, Projection, Reject,
+    apply_actum, canonical_hash, parent_path, validate, ActId, Actum, BlockType, Context, Exhibit,
+    ExhibitRole, FoldError, Metadata, Move, ProducerKind, Projection, Reject,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -16,6 +16,10 @@ pub enum MergeError {
     },
     #[error("suffix base {0} is not on the suffix path")]
     MissingBase(ActId),
+    #[error("non-commuting artifact cannot be auto-merged: {0}")]
+    NonCommuting(ActId),
+    #[error(transparent)]
+    Store(#[from] crate::StoreError),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -128,4 +132,95 @@ pub fn merge_conflicts(base: &Projection, left: &[Actum], right: &[Actum]) -> Ve
         }
     }
     conflicts
+}
+
+/// Validate and commit a commuting suffix on top of another branch tip.
+/// Source acta remain immutable; rebased acta receive new content addresses.
+pub fn merge_commuting_suffix<S: ActaStore>(
+    store: &mut S,
+    root: &Projection,
+    onto_tip: &ActId,
+    suffix_tip: &ActId,
+    suffix_after: &ActId,
+) -> Result<Vec<Actum>, MergeError> {
+    let suffix = parent_path(store, suffix_tip)?;
+    let start = if suffix_after == &ActId::root() {
+        0
+    } else {
+        suffix
+            .iter()
+            .position(|actum| &actum.id == suffix_after)
+            .map(|index| index + 1)
+            .ok_or_else(|| MergeError::MissingBase(suffix_after.clone()))?
+    };
+    let artifacts = suffix[start..]
+        .iter()
+        .filter_map(|actum| {
+            actum
+                .artifact
+                .clone()
+                .map(|artifact| (actum.id.clone(), artifact))
+        })
+        .collect::<Vec<_>>();
+    if let Some((id, _)) = artifacts
+        .iter()
+        .find(|(_, artifact)| !artifact.block().commutes())
+    {
+        return Err(MergeError::NonCommuting(id.clone()));
+    }
+
+    let mut projection = acta_core::project(store, root, onto_tip)?;
+    let mut parent = onto_tip.clone();
+    let mut committed = Vec::with_capacity(artifacts.len());
+    for (source_id, artifact) in artifacts {
+        let context = Context {
+            goal: projection.goal.clone(),
+            move_: Move {
+                block: artifact.block(),
+                instruction: "commuting merge validation".into(),
+            },
+            material: projection
+                .material
+                .iter()
+                .map(|(id, value)| Exhibit {
+                    id: id.clone(),
+                    block: value.block(),
+                    content: serde_json::to_string(value).expect("artifact serialization"),
+                    role: ExhibitRole::TargetCandidate,
+                })
+                .collect(),
+            obligations: serde_json::Value::Null,
+        };
+        validate(
+            &artifact,
+            artifact.block(),
+            &context,
+            &projection,
+            store,
+            &parent,
+        )
+        .map_err(|source| MergeError::Invalid {
+            actum: source_id.clone(),
+            source,
+        })?;
+        let input_hash =
+            canonical_hash(&(artifact.block(), &projection, "commuting-merge", &source_id));
+        let actum = Actum::success(
+            parent,
+            input_hash,
+            artifact,
+            None,
+            Metadata {
+                producer: ProducerKind::Engine,
+                model: Some("acta-store::merge_commuting_suffix".into()),
+                ..Metadata::default()
+            },
+            0,
+        );
+        store.append(actum.clone())?;
+        projection = apply_actum(&projection, &actum);
+        parent = actum.id.clone();
+        committed.push(actum);
+    }
+    Ok(committed)
 }

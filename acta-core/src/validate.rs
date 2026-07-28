@@ -240,27 +240,7 @@ pub fn validate<V: ValidationView>(
         Artifact::Output(x) => {
             present("deliverable", &x.deliverable)?;
             for id in &x.grounds {
-                match view.block_of(id) {
-                    Some(BlockType::Decision) => {}
-                    Some(BlockType::Aggregate)
-                        if p.active.decisions.get(id).is_some_and(|artifact| {
-                            matches!(artifact.delegated(), Artifact::Decision(_))
-                        }) => {}
-                    Some(actual) => {
-                        return Err(Reject::new(
-                            "ref.type",
-                            "grounds",
-                            format!("expected Decision, got {actual:?}"),
-                        ));
-                    }
-                    None => {
-                        return Err(Reject::new(
-                            "ref.integrity",
-                            "grounds",
-                            format!("unknown id {id}"),
-                        ));
-                    }
-                }
+                integrity(view, id, &[BlockType::Decision], "grounds")?;
             }
         }
     }

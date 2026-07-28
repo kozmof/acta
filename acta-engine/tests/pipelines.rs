@@ -375,7 +375,7 @@ impl Propose for ConcurrentNotes {
 }
 
 #[tokio::test]
-async fn commuting_segment_is_executed_concurrently() {
+async fn commuting_steps_are_committed_from_their_actual_parent_projection() {
     let producer = Arc::new(ConcurrentNotes {
         active: AtomicUsize::new(0),
         max_active: AtomicUsize::new(0),
@@ -395,7 +395,11 @@ async fn commuting_segment_is_executed_concurrently() {
         .run("main", &pipeline)
         .await
         .unwrap();
-    assert_eq!(producer.max_active.load(Ordering::SeqCst), 2);
+    assert_eq!(producer.max_active.load(Ordering::SeqCst), 1);
+    let tip = session.branches["main"].clone();
+    let second = store.get(&tip).unwrap();
+    let first = store.get(&second.parent).unwrap();
+    assert_eq!(first.parent, ActId::root());
 }
 
 #[tokio::test]
@@ -447,13 +451,13 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
 }
 
 #[tokio::test]
-async fn running_does_not_mutate_the_root_projection() {
-    let initial = Projection::new("goal");
-    let (_, session, _) = run(vec![PipelineNode::Block(BlockType::Thought)], Outcome::Pass).await;
-    assert_eq!(
-        session.root, initial,
-        "execution configuration must not rewrite the session root"
-    );
+async fn running_initializes_and_refolds_the_root_budget() {
+    let (_, session, store) =
+        run(vec![PipelineNode::Block(BlockType::Thought)], Outcome::Pass).await;
+    assert_eq!(session.root.control.budget_remaining, Some(100));
+    let tip = session.branches["main"].clone();
+    let projection = acta_store::replay_checked(&session, &store, &tip).unwrap();
+    assert_eq!(projection.control.budget_remaining, Some(99));
 }
 
 #[test]
@@ -482,6 +486,7 @@ impl StringPropose for ToolRecordingProducer {
     ) -> Result<StringProposal, ProduceError> {
         Ok(StringProposal {
             raw: self.propose_str(prompt, sample).await?,
+            cost_micros: 37,
             tool_calls: vec![ToolCall {
                 name: "calculator".into(),
                 input: "6 * 7".into(),
@@ -508,5 +513,7 @@ async fn producer_tool_calls_are_pinned_in_the_actum() {
         .unwrap();
     let actum = store.get(&report.tip).unwrap();
     assert_eq!(actum.metadata.tool_calls.len(), 1);
+    assert_eq!(actum.metadata.cost_micros, 37);
+    assert_eq!(report.cost_micros, 37);
     assert_eq!(actum.metadata.tool_calls[0].pinned_result, "42");
 }

@@ -5,6 +5,7 @@ use async_trait::async_trait;
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct StringProposal {
     pub raw: String,
+    pub cost_micros: u64,
     pub tool_calls: Vec<ToolCall>,
 }
 
@@ -38,6 +39,7 @@ pub trait StringPropose: Send + Sync {
     ) -> Result<StringProposal, ProduceError> {
         Ok(StringProposal {
             raw: self.propose_str(prompt, sample_index).await?,
+            cost_micros: 0,
             tool_calls: Vec::new(),
         })
     }
