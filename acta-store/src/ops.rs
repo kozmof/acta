@@ -1,7 +1,5 @@
 use crate::{ActaStore, Session, StoreError};
-use acta_core::{
-    apply_version, canonical_hash, project, ActId, FoldError, Projection, TraceView,
-};
+use acta_core::{apply_version, canonical_hash, project, ActId, FoldError, Projection, TraceView};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -14,11 +12,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn create<V: TraceView>(
-        view: &V,
-        root: &Projection,
-        at: ActId,
-    ) -> Result<Self, FoldError> {
+    pub fn create<V: TraceView>(view: &V, root: &Projection, at: ActId) -> Result<Self, FoldError> {
         let projection = project(view, root, &at)?;
         Ok(Self {
             projection_hash: canonical_hash(&projection),

@@ -28,10 +28,22 @@ pub fn diff_projection(before: &Projection, after: &Projection) -> ProjectionDif
     ProjectionDiff {
         added_claims: difference(after.active.claims.keys(), before.active.claims.keys()),
         removed_claims: difference(before.active.claims.keys(), after.active.claims.keys()),
-        added_hypotheses: difference(after.active.hypotheses.keys(), before.active.hypotheses.keys()),
-        removed_hypotheses: difference(before.active.hypotheses.keys(), after.active.hypotheses.keys()),
-        added_assumptions: difference(after.active.assumptions.keys(), before.active.assumptions.keys()),
-        removed_assumptions: difference(before.active.assumptions.keys(), after.active.assumptions.keys()),
+        added_hypotheses: difference(
+            after.active.hypotheses.keys(),
+            before.active.hypotheses.keys(),
+        ),
+        removed_hypotheses: difference(
+            before.active.hypotheses.keys(),
+            after.active.hypotheses.keys(),
+        ),
+        added_assumptions: difference(
+            after.active.assumptions.keys(),
+            before.active.assumptions.keys(),
+        ),
+        removed_assumptions: difference(
+            before.active.assumptions.keys(),
+            after.active.assumptions.keys(),
+        ),
         newly_refuted: difference(after.closed.refuted.iter(), before.closed.refuted.iter()),
         newly_resolved: difference(after.closed.resolved.iter(), before.closed.resolved.iter()),
         outputs_added: difference(after.outputs.keys(), before.outputs.keys()),

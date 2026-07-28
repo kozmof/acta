@@ -1,5 +1,5 @@
 use acta_boundary::{human_artifact, render_active};
-use acta_core::{canonical_hash, ActId, Actum, BlockType, Metadata, ProducerKind};
+use acta_core::{canonical_hash, ActId, Actum, BlockType, ProducerKind};
 use acta_store::{append_to_branch, replay_checked, ActaStore, Session};
 
 pub fn inject_human<S: ActaStore>(

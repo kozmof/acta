@@ -4,21 +4,39 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
     let mut p = projection.clone();
     match artifact {
         Artifact::Thought(_) => {}
-        Artifact::Hypothesis(_) => { p.active.hypotheses.insert(id.clone(), artifact.clone()); }
-        Artifact::Claim(_) => { p.active.claims.insert(id.clone(), artifact.clone()); }
-        Artifact::Assumption(_) => { p.active.assumptions.insert(id.clone(), artifact.clone()); }
+        Artifact::Hypothesis(_) => {
+            p.active.hypotheses.insert(id.clone(), artifact.clone());
+        }
+        Artifact::Claim(_) => {
+            p.active.claims.insert(id.clone(), artifact.clone());
+        }
+        Artifact::Assumption(_) => {
+            p.active.assumptions.insert(id.clone(), artifact.clone());
+        }
         Artifact::Critique(x) => match x.severity {
-            Severity::Weakening => { p.closed.contested.insert(x.target.clone()); }
+            Severity::Weakening => {
+                p.closed.contested.insert(x.target.clone());
+            }
             Severity::Fatal => close_refuted(&mut p, &x.target),
         },
         Artifact::CounterExample(x) => close_refuted(&mut p, &x.target),
-        Artifact::Test(x) => { p.pending_tests.insert(id.clone(), x.target.clone()); }
+        Artifact::Test(x) => {
+            p.pending_tests.insert(id.clone(), x.target.clone());
+        }
         Artifact::Evidence(x) => {
             p.active.evidence.insert(id.clone(), artifact.clone());
             match x.outcome {
-                Outcome::Pass => { p.pending_tests.remove(&x.test); p.passed_tests.insert(x.test.clone()); }
-                Outcome::Fail => { p.pending_tests.remove(&x.test); p.closed.failed_tests.insert(x.test.clone()); }
-                Outcome::Inconclusive => { p.inconclusive_tests.insert(x.test.clone()); }
+                Outcome::Pass => {
+                    p.pending_tests.remove(&x.test);
+                    p.passed_tests.insert(x.test.clone());
+                }
+                Outcome::Fail => {
+                    p.pending_tests.remove(&x.test);
+                    p.closed.failed_tests.insert(x.test.clone());
+                }
+                Outcome::Inconclusive => {
+                    p.inconclusive_tests.insert(x.test.clone());
+                }
             }
         }
         Artifact::Decision(x) => {
@@ -29,7 +47,16 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
                 p.closed.contested.remove(target);
             }
             p.control.route = Some(x.route.clone());
-            if matches!(x.route, Route::GoTo(_)) { let count = p.control.iteration_counters.get("goto").copied().unwrap_or(0) + 1; p.control.iteration_counters.insert("goto".into(), count); }
+            if matches!(x.route, Route::GoTo(_)) {
+                let count = p
+                    .control
+                    .iteration_counters
+                    .get("goto")
+                    .copied()
+                    .unwrap_or(0)
+                    + 1;
+                p.control.iteration_counters.insert("goto".into(), count);
+            }
         }
         Artifact::Aggregate(x) => {
             p = apply(&p, id, &x.result);
@@ -44,12 +71,16 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
     }
     p.material.insert(id.clone(), artifact.clone());
     p.control.pipeline_position += 1;
-    if let Some(remaining) = p.control.budget_remaining.as_mut() { *remaining = remaining.saturating_sub(1); }
+    if let Some(remaining) = p.control.budget_remaining.as_mut() {
+        *remaining = remaining.saturating_sub(1);
+    }
     p
 }
 
 pub fn apply_actum(projection: &Projection, actum: &Actum) -> Projection {
-    let Some(artifact) = &actum.artifact else { return projection.clone() };
+    let Some(artifact) = &actum.artifact else {
+        return projection.clone();
+    };
     let mut p = apply(projection, &actum.id, artifact);
     if let Some(old) = &actum.supersedes {
         remove_commitment(&mut p, old);
@@ -60,9 +91,12 @@ pub fn apply_actum(projection: &Projection, actum: &Actum) -> Projection {
     p
 }
 fn remove_commitment(p: &mut Projection, id: &ActId) {
-    p.active.claims.remove(id); p.active.assumptions.remove(id); p.active.hypotheses.remove(id);
+    p.active.claims.remove(id);
+    p.active.assumptions.remove(id);
+    p.active.hypotheses.remove(id);
 }
 fn close_refuted(p: &mut Projection, id: &ActId) {
-    remove_commitment(p, id); p.closed.contested.remove(id); p.closed.refuted.insert(id.clone());
+    remove_commitment(p, id);
+    p.closed.contested.remove(id);
+    p.closed.refuted.insert(id.clone());
 }
-

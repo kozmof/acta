@@ -3,7 +3,10 @@ use acta_core::*;
 use acta_engine::*;
 use acta_store::{MemoryStore, Session};
 use async_trait::async_trait;
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 use std::time::Duration;
 
 struct ContextProducer {
@@ -12,26 +15,43 @@ struct ContextProducer {
 }
 impl ContextProducer {
     fn target(context: &Context, accepted: &[BlockType]) -> Result<ActId, ProduceError> {
-        context.material.iter()
-            .find(|item| accepted.contains(&item.block))
+        context
+            .material
+            .iter()
+            .find(|item| {
+                item.role == ExhibitRole::TargetCandidate && accepted.contains(&item.block)
+            })
             .map(|item| item.id.clone())
             .ok_or_else(|| ProduceError::Other(format!("no target for {:?}", context.move_.block)))
     }
     fn artifact(&self, context: &Context, sample: Option<usize>) -> Result<Artifact, ProduceError> {
         let artifact = match context.move_.block {
-            BlockType::Thought => Artifact::Thought(Thought { text: "exploration".into() }),
+            BlockType::Thought => Artifact::Thought(Thought {
+                text: "exploration".into(),
+            }),
             BlockType::Hypothesis => Artifact::Hypothesis(Hypothesis {
-                explanation: "candidate".into(), predicts: "signal".into(),
+                explanation: "candidate".into(),
+                predicts: "signal".into(),
             }),
             BlockType::Claim => Artifact::Claim(Claim {
-                statement: "claim".into(), refuted_by: "counter".into(),
+                statement: "claim".into(),
+                refuted_by: "counter".into(),
             }),
             BlockType::Assumption => Artifact::Assumption(Assumption {
-                premise: "premise".into(), scope: "analysis".into(),
+                premise: "premise".into(),
+                scope: "analysis".into(),
             }),
             BlockType::Critique => Artifact::Critique(Critique {
-                target: Self::target(context, &[BlockType::Claim, BlockType::Hypothesis, BlockType::Assumption])?,
-                objection: "objection".into(), severity: Severity::Weakening,
+                target: Self::target(
+                    context,
+                    &[
+                        BlockType::Claim,
+                        BlockType::Hypothesis,
+                        BlockType::Assumption,
+                    ],
+                )?,
+                objection: "objection".into(),
+                severity: Severity::Weakening,
             }),
             BlockType::CounterExample => Artifact::CounterExample(CounterExample {
                 target: Self::target(context, &[BlockType::Claim, BlockType::Hypothesis])?,
@@ -44,30 +64,60 @@ impl ContextProducer {
             }),
             BlockType::Evidence => Artifact::Evidence(Evidence {
                 test: Self::target(context, &[BlockType::Test])?,
-                observation: "signal".into(), source: "fixture".into(),
+                observation: "signal".into(),
+                source: "fixture".into(),
                 outcome: self.evidence_outcome.clone(),
             }),
             BlockType::Decision => {
-                let resolves = context.material.iter()
+                let resolves = context
+                    .material
+                    .iter()
+                    .filter(|item| item.role == ExhibitRole::TargetCandidate)
                     .filter(|item| matches!(item.block, BlockType::Claim | BlockType::Hypothesis))
-                    .map(|item| item.id.clone()).take(1).collect();
+                    .map(|item| item.id.clone())
+                    .take(1)
+                    .collect();
                 Artifact::Decision(Decision {
-                    question: "q".into(), choice: sample.map_or_else(|| "chosen".into(), |n| if n < 4 { "chosen".into() } else { "other".into() }),
-                    rationale: "grounds".into(), resolves, route: Route::Continue,
+                    question: "q".into(),
+                    choice: sample.map_or_else(
+                        || "chosen".into(),
+                        |n| {
+                            if n < 4 {
+                                "chosen".into()
+                            } else {
+                                "other".into()
+                            }
+                        },
+                    ),
+                    rationale: "grounds".into(),
+                    resolves,
+                    route: Route::Continue,
                 })
             }
             BlockType::Output => Artifact::Output(Output {
                 deliverable: "answer".into(),
-                grounds: context.material.iter().filter(|item| item.block == BlockType::Decision).map(|item| item.id.clone()).collect(),
+                grounds: context
+                    .material
+                    .iter()
+                    .filter(|item| item.role == ExhibitRole::TargetCandidate)
+                    .filter(|item| item.block == BlockType::Decision)
+                    .map(|item| item.id.clone())
+                    .collect(),
             }),
-            BlockType::Aggregate => return Err(ProduceError::Other("engine aggregate only".into())),
+            BlockType::Aggregate => {
+                return Err(ProduceError::Other("engine aggregate only".into()))
+            }
         };
         Ok(artifact)
     }
 }
 #[async_trait]
 impl Propose for ContextProducer {
-    async fn propose(&self, context: &Context, sample: Option<usize>) -> Result<String, ProduceError> {
+    async fn propose(
+        &self,
+        context: &Context,
+        sample: Option<usize>,
+    ) -> Result<String, ProduceError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         serde_json::to_string(&self.artifact(context, sample)?)
             .map_err(|error| ProduceError::Other(error.to_string()))
@@ -78,13 +128,22 @@ fn budget() -> Budget {
     Budget::bounded(100, 0, Duration::from_secs(10)).unwrap()
 }
 async fn run(nodes: Vec<PipelineNode>, outcome: Outcome) -> (RunReport, Session, MemoryStore) {
-    let producer = Arc::new(ContextProducer { calls: AtomicUsize::new(0), evidence_outcome: outcome });
+    let producer = Arc::new(ContextProducer {
+        calls: AtomicUsize::new(0),
+        evidence_outcome: outcome,
+    });
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline { nodes, budget: budget(), max_retries: 1 };
+    let pipeline = ExecutablePipeline {
+        nodes,
+        budget: budget(),
+        max_retries: 1,
+    };
     let report = Scheduler::new(&mut store, &mut session, producer, &cache)
-        .run("main", &pipeline).await.unwrap();
+        .run("main", &pipeline)
+        .await
+        .unwrap();
     (report, session, store)
 }
 
@@ -161,7 +220,10 @@ async fn five_way_vote_reports_agreement_and_pivotality() {
 
 #[tokio::test]
 async fn ill_typed_pipeline_spends_no_proposals() {
-    let producer = Arc::new(ContextProducer { calls: AtomicUsize::new(0), evidence_outcome: Outcome::Pass });
+    let producer = Arc::new(ContextProducer {
+        calls: AtomicUsize::new(0),
+        evidence_outcome: Outcome::Pass,
+    });
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
@@ -171,7 +233,11 @@ async fn ill_typed_pipeline_spends_no_proposals() {
         max_retries: 0,
     };
     let result = Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
-        .run("main", &pipeline).await;
-    assert!(matches!(result, Err(EngineError::IllTyped(BlockType::Evidence))));
+        .run("main", &pipeline)
+        .await;
+    assert!(matches!(
+        result,
+        Err(EngineError::IllTyped(BlockType::Evidence))
+    ));
     assert_eq!(producer.calls.load(Ordering::SeqCst), 0);
 }

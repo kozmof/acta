@@ -1,12 +1,9 @@
 use crate::*;
 
-pub fn decode_value(
-    value: serde_json::Value,
-    expected: BlockType,
-) -> Result<Artifact, Reject> {
+pub fn decode_value(value: serde_json::Value, expected: BlockType) -> Result<Artifact, Reject> {
     if value.get("block").is_some() {
         return serde_json::from_value(value).map_err(|error| Reject {
-            rule: "parse.artifact".into(),
+            rule: "parse.json".into(),
             field: "$".into(),
             detail: error.to_string(),
         });
@@ -51,13 +48,6 @@ pub fn decode_and_validate<V: ValidationView>(
         detail: error.to_string(),
     })?;
     let artifact = decode_value(value, expected)?;
-    validate(
-        &artifact,
-        expected,
-        context,
-        projection,
-        view,
-        parent,
-    )?;
+    validate(&artifact, expected, context, projection, view, parent)?;
     Ok(artifact)
 }

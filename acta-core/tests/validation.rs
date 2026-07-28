@@ -14,14 +14,25 @@ impl ValidationView for View {
         self.parents.get(id).cloned()
     }
 }
-fn id(value: &str) -> ActId { ActId(value.into()) }
+fn id(value: &str) -> ActId {
+    ActId(value.into())
+}
 fn context(block: BlockType, exhibits: Vec<(ActId, BlockType)>) -> Context {
     Context {
         goal: "goal".into(),
-        move_: Move { block, instruction: "move".into() },
-        material: exhibits.into_iter().map(|(id, block)| Exhibit {
-            id, block, content: "content".into(), role: ExhibitRole::TargetCandidate,
-        }).collect(),
+        move_: Move {
+            block,
+            instruction: "move".into(),
+        },
+        material: exhibits
+            .into_iter()
+            .map(|(id, block)| Exhibit {
+                id,
+                block,
+                content: "content".into(),
+                role: ExhibitRole::TargetCandidate,
+            })
+            .collect(),
         obligations: serde_json::json!({}),
     }
 }
@@ -29,34 +40,79 @@ fn context(block: BlockType, exhibits: Vec<(ActId, BlockType)>) -> Context {
 #[test]
 fn closure_precedes_integrity_even_for_colliding_id() {
     let target = id("real-but-hidden");
-    let view = View { blocks: BTreeMap::from([(target.clone(), BlockType::Claim)]), ..View::default() };
+    let view = View {
+        blocks: BTreeMap::from([(target.clone(), BlockType::Claim)]),
+        ..View::default()
+    };
     let mut projection = Projection::new("goal");
-    projection.active.claims.insert(target.clone(), Artifact::Claim(Claim {
-        statement: "s".into(), refuted_by: "r".into(),
-    }));
+    projection.active.claims.insert(
+        target.clone(),
+        Artifact::Claim(Claim {
+            statement: "s".into(),
+            refuted_by: "r".into(),
+        }),
+    );
     let artifact = Artifact::Critique(Critique {
-        target, objection: "o".into(), severity: Severity::Weakening,
+        target,
+        objection: "o".into(),
+        severity: Severity::Weakening,
     });
-    let error = validate(&artifact, BlockType::Critique, &context(BlockType::Critique, vec![]), &projection, &view, &ActId::root()).unwrap_err();
+    let error = validate(
+        &artifact,
+        BlockType::Critique,
+        &context(BlockType::Critique, vec![]),
+        &projection,
+        &view,
+        &ActId::root(),
+    )
+    .unwrap_err();
     assert_eq!(error.rule, "ref.closure");
 }
 
 #[test]
 fn rejects_wrong_target_type_and_empty_content() {
     let target = id("target");
-    let view = View { blocks: BTreeMap::from([(target.clone(), BlockType::Assumption)]), ..View::default() };
+    let view = View {
+        blocks: BTreeMap::from([(target.clone(), BlockType::Assumption)]),
+        ..View::default()
+    };
     let mut projection = Projection::new("goal");
-    projection.active.assumptions.insert(target.clone(), Artifact::Assumption(Assumption {
-        premise: "p".into(), scope: "s".into(),
-    }));
+    projection.active.assumptions.insert(
+        target.clone(),
+        Artifact::Assumption(Assumption {
+            premise: "p".into(),
+            scope: "s".into(),
+        }),
+    );
     let artifact = Artifact::Test(Test {
-        target: target.clone(), procedure: "p".into(), pass_condition: "c".into(),
+        target: target.clone(),
+        procedure: "p".into(),
+        pass_condition: "c".into(),
     });
-    let error = validate(&artifact, BlockType::Test, &context(BlockType::Test, vec![(target, BlockType::Assumption)]), &projection, &view, &ActId::root()).unwrap_err();
+    let error = validate(
+        &artifact,
+        BlockType::Test,
+        &context(BlockType::Test, vec![(target, BlockType::Assumption)]),
+        &projection,
+        &view,
+        &ActId::root(),
+    )
+    .unwrap_err();
     assert_eq!(error.rule, "ref.type");
 
-    let empty = Artifact::Claim(Claim { statement: "statement".into(), refuted_by: " ".into() });
-    let error = validate(&empty, BlockType::Claim, &context(BlockType::Claim, vec![]), &projection, &view, &ActId::root()).unwrap_err();
+    let empty = Artifact::Claim(Claim {
+        statement: "statement".into(),
+        refuted_by: " ".into(),
+    });
+    let error = validate(
+        &empty,
+        BlockType::Claim,
+        &context(BlockType::Claim, vec![]),
+        &projection,
+        &view,
+        &ActId::root(),
+    )
+    .unwrap_err();
     assert_eq!(error.rule, "content.presence");
     assert_eq!(error.field, "refuted_by");
 }
@@ -64,11 +120,27 @@ fn rejects_wrong_target_type_and_empty_content() {
 #[test]
 fn rejects_malformed_enum_and_tag() {
     let raw = r#"{"block":"evidence","payload":{"test":"x","observation":"o","source":"s","outcome":"maybe"}}"#;
-    let error = parse_and_validate(raw, BlockType::Evidence, &context(BlockType::Evidence, vec![]), &Projection::new("goal"), &View::default(), &ActId::root()).unwrap_err();
+    let error = parse_and_validate(
+        raw,
+        BlockType::Evidence,
+        &context(BlockType::Evidence, vec![]),
+        &Projection::new("goal"),
+        &View::default(),
+        &ActId::root(),
+    )
+    .unwrap_err();
     assert_eq!(error.rule, "parse.json");
 
     let artifact = Artifact::Thought(Thought { text: "x".into() });
-    let error = validate(&artifact, BlockType::Claim, &context(BlockType::Claim, vec![]), &Projection::new("goal"), &View::default(), &ActId::root()).unwrap_err();
+    let error = validate(
+        &artifact,
+        BlockType::Claim,
+        &context(BlockType::Claim, vec![]),
+        &Projection::new("goal"),
+        &View::default(),
+        &ActId::root(),
+    )
+    .unwrap_err();
     assert_eq!(error.rule, "tag.coherence");
 }
 
@@ -76,8 +148,11 @@ fn rejects_malformed_enum_and_tag() {
 fn goto_must_be_ancestor() {
     let jump = id("other-branch");
     let artifact = Artifact::Decision(Decision {
-        question: "q".into(), choice: "c".into(), rationale: "r".into(),
-        resolves: vec![], route: Route::GoTo(jump.clone()),
+        question: "q".into(),
+        choice: "c".into(),
+        rationale: "r".into(),
+        resolves: vec![],
+        route: Route::GoTo(jump.clone()),
     });
     let error = validate(
         &artifact,
@@ -86,7 +161,8 @@ fn goto_must_be_ancestor() {
         &Projection::new("goal"),
         &View::default(),
         &id("parent"),
-    ).unwrap_err();
+    )
+    .unwrap_err();
     assert_eq!(error.rule, "route.ancestor");
 }
 
@@ -111,6 +187,7 @@ fn aggregate_distribution_must_be_total() {
         &Projection::new("goal"),
         &view,
         &parent,
-    ).unwrap_err();
+    )
+    .unwrap_err();
     assert_eq!(error.rule, "distribution.total");
 }

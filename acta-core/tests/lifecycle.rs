@@ -100,7 +100,7 @@ fn test_lifecycle_all_outcomes() {
 fn aggregate_delegates_and_advances_once() {
     let sibling = id("sibling");
     let aggregate = Artifact::Aggregate(Aggregate {
-        strategy: Strategy::Vote,
+        strategy: acta_core::Strategy::Vote,
         result: Box::new(Artifact::Decision(Decision {
             question: "q".into(),
             choice: "yes".into(),

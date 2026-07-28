@@ -40,10 +40,16 @@ pub struct Projection {
     pub control: Control,
 }
 impl Projection {
-    pub fn new(goal: impl Into<String>) -> Self { Self { goal: goal.into(), ..Self::default() } }
+    pub fn new(goal: impl Into<String>) -> Self {
+        Self {
+            goal: goal.into(),
+            ..Self::default()
+        }
+    }
     pub fn contains_active(&self, id: &ActId) -> bool {
-        self.active.claims.contains_key(id) || self.active.assumptions.contains_key(id) ||
-        self.active.hypotheses.contains_key(id) || self.pending_tests.contains_key(id)
+        self.active.claims.contains_key(id)
+            || self.active.assumptions.contains_key(id)
+            || self.active.hypotheses.contains_key(id)
+            || self.pending_tests.contains_key(id)
     }
 }
-

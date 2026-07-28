@@ -7,10 +7,18 @@ use async_trait::async_trait;
 /// implement this trait directly and see only strings.
 #[async_trait]
 pub trait StringPropose: Send + Sync {
-    fn producer_kind(&self) -> acta_core::ProducerKind { acta_core::ProducerKind::Llm }
-    fn producer_identity(&self) -> String { std::any::type_name::<Self>().to_owned() }
-    fn sampling_parameters(&self) -> String { "deterministic-or-provider-default".into() }
-    fn render_token_budget(&self) -> u64 { 0 }
+    fn producer_kind(&self) -> acta_core::ProducerKind {
+        acta_core::ProducerKind::Llm
+    }
+    fn producer_identity(&self) -> String {
+        std::any::type_name::<Self>().to_owned()
+    }
+    fn sampling_parameters(&self) -> String {
+        "deterministic-or-provider-default".into()
+    }
+    fn render_token_budget(&self) -> u64 {
+        0
+    }
     async fn propose_str(
         &self,
         prompt: &str,
@@ -20,10 +28,18 @@ pub trait StringPropose: Send + Sync {
 
 #[async_trait]
 impl<T: Propose + Send + Sync> StringPropose for T {
-    fn producer_kind(&self) -> acta_core::ProducerKind { Propose::producer_kind(self) }
-    fn producer_identity(&self) -> String { Propose::producer_identity(self) }
-    fn sampling_parameters(&self) -> String { Propose::sampling_parameters(self) }
-    fn render_token_budget(&self) -> u64 { Propose::render_token_budget(self) }
+    fn producer_kind(&self) -> acta_core::ProducerKind {
+        Propose::producer_kind(self)
+    }
+    fn producer_identity(&self) -> String {
+        Propose::producer_identity(self)
+    }
+    fn sampling_parameters(&self) -> String {
+        Propose::sampling_parameters(self)
+    }
+    fn render_token_budget(&self) -> u64 {
+        Propose::render_token_budget(self)
+    }
     async fn propose_str(
         &self,
         prompt: &str,

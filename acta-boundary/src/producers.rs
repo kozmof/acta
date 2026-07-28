@@ -18,7 +18,11 @@ pub fn human_artifact<V: ValidationView>(
     view: &V,
     parent: &ActId,
 ) -> Result<(Artifact, Metadata), acta_core::Reject> {
-    let value = serde_json::from_str(raw).map_err(|error| acta_core::Reject { rule: "parse.json".into(), field: "$".into(), detail: error.to_string() })?;
+    let value = serde_json::from_str(raw).map_err(|error| acta_core::Reject {
+        rule: "parse.json".into(),
+        field: "$".into(),
+        detail: error.to_string(),
+    })?;
     let artifact = acta_core::decode_value(value, block)?;
     validate(&artifact, block, context, projection, view, parent)?;
     Ok((
@@ -30,9 +34,7 @@ pub fn human_artifact<V: ValidationView>(
     ))
 }
 
-pub fn aggregate_rank(
-    siblings: Vec<(ActId, Artifact, i64)>,
-) -> Result<Artifact, ProduceError> {
+pub fn aggregate_rank(siblings: Vec<(ActId, Artifact, i64)>) -> Result<Artifact, ProduceError> {
     let (_, result, _) = siblings
         .iter()
         .max_by(|a, b| a.2.cmp(&b.2).then_with(|| b.0.cmp(&a.0)))
@@ -50,19 +52,23 @@ pub fn aggregate_rank(
     }))
 }
 
-pub fn aggregate_union(
-    siblings: Vec<(ActId, Artifact)>,
-) -> Result<Artifact, ProduceError> {
+pub fn aggregate_union(siblings: Vec<(ActId, Artifact)>) -> Result<Artifact, ProduceError> {
     let first = siblings
         .first()
         .map(|x| x.1.clone())
         .ok_or_else(|| ProduceError::Other("cannot union no siblings".into()))?;
-    if siblings.iter().any(|(_, artifact)| !artifact.block().commutes()) {
+    if siblings
+        .iter()
+        .any(|(_, artifact)| !artifact.block().commutes())
+    {
         return Err(ProduceError::Other(
             "union requires a commuting artifact type".into(),
         ));
     }
-    if siblings.iter().any(|(_, artifact)| artifact.block() != first.block()) {
+    if siblings
+        .iter()
+        .any(|(_, artifact)| artifact.block() != first.block())
+    {
         return Err(ProduceError::Other(
             "union requires homogeneous siblings".into(),
         ));
@@ -91,7 +97,9 @@ impl DeterministicProducer {
 
 #[async_trait]
 impl Propose for DeterministicProducer {
-    fn producer_kind(&self) -> ProducerKind { ProducerKind::Engine }
+    fn producer_kind(&self) -> ProducerKind {
+        ProducerKind::Engine
+    }
     async fn propose(
         &self,
         context: &Context,

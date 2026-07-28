@@ -4,28 +4,51 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
 
-#[derive(Clone, Debug, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct ActId(pub String);
 impl ActId {
-    pub fn root() -> Self { Self("root".into()) }
-    pub fn from_content<T: serde::Serialize>(value: &T) -> Self { Self(canonical_hash(value)) }
-    pub fn is_content_hash(&self) -> bool { self.0.len() == 64 && self.0.bytes().all(|byte| byte.is_ascii_hexdigit()) }
+    pub fn root() -> Self {
+        Self("root".into())
+    }
+    pub fn from_content<T: serde::Serialize>(value: &T) -> Self {
+        Self(canonical_hash(value))
+    }
+    pub fn is_content_hash(&self) -> bool {
+        self.0.len() == 64 && self.0.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
 }
 impl fmt::Display for ActId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { self.0.fmt(f) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ProducerKind { Llm, Human, Tool, Engine, Mock }
+pub enum ProducerKind {
+    Llm,
+    Human,
+    Tool,
+    Engine,
+    Mock,
+}
 
 #[derive(Clone, Debug, Default, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub struct StageVersions {
-    pub render: String, pub serialize: String, pub parse: String, pub validate: String,
+    pub render: String,
+    pub serialize: String,
+    pub parse: String,
+    pub validate: String,
 }
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
-pub struct ToolCall { pub name: String, pub input: String, pub pinned_result: String }
+pub struct ToolCall {
+    pub name: String,
+    pub input: String,
+    pub pinned_result: String,
+}
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub struct Metadata {
     pub producer: ProducerKind,
@@ -34,20 +57,36 @@ pub struct Metadata {
     pub stages: StageVersions,
     pub token_budget: Option<u64>,
     pub raw_rejected: Option<String>,
-    #[serde(default)] pub tool_calls: Vec<ToolCall>,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCall>,
     pub cost_micros: u64,
     pub latency_ms: u64,
 }
 impl Default for Metadata {
     fn default() -> Self {
-        Self { producer: ProducerKind::Engine, model: None, sampling: None,
-            stages: StageVersions::default(), token_budget: None, raw_rejected: None,
-            tool_calls: vec![], cost_micros: 0, latency_ms: 0 }
+        Self {
+            producer: ProducerKind::Engine,
+            model: None,
+            sampling: None,
+            stages: StageVersions::default(),
+            token_budget: None,
+            raw_rejected: None,
+            tool_calls: vec![],
+            cost_micros: 0,
+            latency_ms: 0,
+        }
     }
 }
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Execution { Success, Failure { rule: String, field: String, detail: String } }
+pub enum Execution {
+    Success,
+    Failure {
+        rule: String,
+        field: String,
+        detail: String,
+    },
+}
 
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub struct Actum {
@@ -62,7 +101,14 @@ pub struct Actum {
     pub execution: Execution,
 }
 impl Actum {
-    pub fn success(parent: ActId, input_hash: String, artifact: Artifact, supersedes: Option<ActId>, metadata: Metadata, timestamp_ms: u64) -> Self {
+    pub fn success(
+        parent: ActId,
+        input_hash: String,
+        artifact: Artifact,
+        supersedes: Option<ActId>,
+        metadata: Metadata,
+        timestamp_ms: u64,
+    ) -> Self {
         let references = artifact.references();
         let value = serde_json::json!({
             "parent": parent, "input_hash": input_hash, "artifact": artifact,
@@ -70,14 +116,50 @@ impl Actum {
             "execution": "success"
         });
         let id = ActId(canonical_hash(&value));
-        Self { id, parent, references, input_hash, artifact: Some(artifact), supersedes,
-            metadata, timestamp_ms, execution: Execution::Success }
+        Self {
+            id,
+            parent,
+            references,
+            input_hash,
+            artifact: Some(artifact),
+            supersedes,
+            metadata,
+            timestamp_ms,
+            execution: Execution::Success,
+        }
     }
-    pub fn failure(parent: ActId, input_hash: String, reject: crate::Reject, metadata: Metadata, timestamp_ms: u64) -> Self {
-        let execution = Execution::Failure { rule: reject.rule, field: reject.field, detail: reject.detail };
-        let id = ActId(canonical_hash(&(&parent, &input_hash, &metadata, timestamp_ms, &execution)));
-        Self { id, parent, references: BTreeSet::new(), input_hash, artifact: None, supersedes: None, metadata, timestamp_ms, execution }
+    pub fn failure(
+        parent: ActId,
+        input_hash: String,
+        reject: crate::Reject,
+        metadata: Metadata,
+        timestamp_ms: u64,
+    ) -> Self {
+        let execution = Execution::Failure {
+            rule: reject.rule,
+            field: reject.field,
+            detail: reject.detail,
+        };
+        let id = ActId(canonical_hash(&(
+            &parent,
+            &input_hash,
+            &metadata,
+            timestamp_ms,
+            &execution,
+        )));
+        Self {
+            id,
+            parent,
+            references: BTreeSet::new(),
+            input_hash,
+            artifact: None,
+            supersedes: None,
+            metadata,
+            timestamp_ms,
+            execution,
+        }
     }
-    pub fn block(&self) -> Option<BlockType> { self.artifact.as_ref().map(Artifact::block) }
+    pub fn block(&self) -> Option<BlockType> {
+        self.artifact.as_ref().map(Artifact::block)
+    }
 }
-

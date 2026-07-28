@@ -17,7 +17,9 @@ fn valid_walk(choices: &[u8]) -> Vec<(ActId, Artifact)> {
             .or_else(|| projection.active.hypotheses.keys().next().cloned());
         let pending_test = projection.pending_tests.keys().next().cloned();
         let artifact = match (choice % 7, active_target, pending_test) {
-            (0, _, _) => Artifact::Thought(Thought { text: format!("t{index}") }),
+            (0, _, _) => Artifact::Thought(Thought {
+                text: format!("t{index}"),
+            }),
             (1, _, _) => Artifact::Claim(Claim {
                 statement: format!("c{index}"),
                 refuted_by: "counter".into(),

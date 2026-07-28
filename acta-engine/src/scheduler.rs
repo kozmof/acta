@@ -44,9 +44,7 @@ impl ExecutablePipeline {
         for node in &self.nodes {
             let block = match node {
                 PipelineNode::Block(block) => *block,
-                PipelineNode::FanOut {
-                    block, samples, ..
-                } => {
+                PipelineNode::FanOut { block, samples, .. } => {
                     if *samples == 0 {
                         return Err(super::EngineError::EmptyFanOut);
                     }
@@ -140,12 +138,7 @@ where
     P: StringPropose + 'static,
     C: ProposeCache,
 {
-    pub fn new(
-        store: &'a mut S,
-        session: &'a mut Session,
-        producer: Arc<P>,
-        cache: &'a C,
-    ) -> Self {
+    pub fn new(store: &'a mut S, session: &'a mut Session, producer: Arc<P>, cache: &'a C) -> Self {
         Self {
             store,
             session,
@@ -235,10 +228,22 @@ where
                 self.cost_micros += 1;
                 self.producer.propose_str(&prompt, sample_index).await?
             };
-            let decoded = parse_raw(&raw).map_err(|error| Reject { rule: "parse.json".into(), field: "$".into(), detail: error.to_string() }).and_then(|value| decode_value(value, block)).and_then(|artifact| { validate(&artifact, block, &context, &projection, self.store, &parent).map(|_| artifact) });
+            let decoded = parse_raw(&raw)
+                .map_err(|error| Reject {
+                    rule: "parse.json".into(),
+                    field: "$".into(),
+                    detail: error.to_string(),
+                })
+                .and_then(|value| decode_value(value, block))
+                .and_then(|artifact| {
+                    validate(&artifact, block, &context, &projection, self.store, &parent)
+                        .map(|_| artifact)
+                });
             match decoded {
                 Ok(artifact) => {
-                    if sample_index.is_none() { self.cache.put(input_hash.clone(), raw.clone()).await; }
+                    if sample_index.is_none() {
+                        self.cache.put(input_hash.clone(), raw.clone()).await;
+                    }
                     let actum = Actum::success(
                         parent,
                         input_hash,
@@ -274,18 +279,23 @@ where
         &mut self,
         branch: &str,
         parent: ActId,
-        block: BlockType,
-        samples: usize,
-        strategy: Strategy,
+        fan_out: (BlockType, usize, Strategy),
         max_retries: usize,
         budget: &super::Budget,
     ) -> Result<(Actum, Option<VoteAnalysis>), super::EngineError> {
+        let (block, samples, strategy) = fan_out;
         if samples == 0 {
             return Err(super::EngineError::EmptyFanOut);
         }
         self.gate(budget)?;
-        if self.successful + self.failed + samples as u64 + 1 > budget.max_acta { return Err(super::EngineError::BudgetExhausted); }
-        if budget.cost_ceiling_micros > 0 && self.cost_micros + samples as u64 > budget.cost_ceiling_micros { return Err(super::EngineError::BudgetExhausted); }
+        if self.successful + self.failed + samples as u64 + 1 > budget.max_acta {
+            return Err(super::EngineError::BudgetExhausted);
+        }
+        if budget.cost_ceiling_micros > 0
+            && self.cost_micros + samples as u64 > budget.cost_ceiling_micros
+        {
+            return Err(super::EngineError::BudgetExhausted);
+        }
         let projection = acta_store::replay_checked(self.session, self.store, &parent)
             .map_err(|error| super::EngineError::System(error.to_string()))?;
         let context = render_active(&projection, block);
@@ -305,7 +315,17 @@ where
                 .await
                 .map_err(|error| super::EngineError::System(error.to_string()))??;
             let input_hash = self.input_hash(block, &projection, Some(sample_index));
-            let decoded = parse_raw(&raw).map_err(|error| Reject { rule: "parse.json".into(), field: "$".into(), detail: error.to_string() }).and_then(|value| decode_value(value, block)).and_then(|artifact| { validate(&artifact, block, &context, &projection, self.store, &parent).map(|_| artifact) });
+            let decoded = parse_raw(&raw)
+                .map_err(|error| Reject {
+                    rule: "parse.json".into(),
+                    field: "$".into(),
+                    detail: error.to_string(),
+                })
+                .and_then(|value| decode_value(value, block))
+                .and_then(|artifact| {
+                    validate(&artifact, block, &context, &projection, self.store, &parent)
+                        .map(|_| artifact)
+                });
             match decoded {
                 Ok(artifact) => {
                     let actum = Actum::success(
@@ -367,12 +387,24 @@ where
         aggregate_context.move_.block = BlockType::Aggregate;
         aggregate_context.move_.instruction = "Join sibling artifacts.".into();
         aggregate_context.obligations = acta_boundary::obligations(BlockType::Aggregate);
-        aggregate_context.material.extend(siblings.iter().map(|(id, artifact)| Exhibit { id: id.clone(), block: artifact.block(), content: serde_json::to_string(artifact).expect("artifact serialization"), role: ExhibitRole::TargetCandidate }));
-        validate(&aggregate, BlockType::Aggregate, &aggregate_context, &projection, self.store, &parent)?;
+        aggregate_context
+            .material
+            .extend(siblings.iter().map(|(id, artifact)| Exhibit {
+                id: id.clone(),
+                block: artifact.block(),
+                content: serde_json::to_string(artifact).expect("artifact serialization"),
+                role: ExhibitRole::TargetCandidate,
+            }));
+        validate(
+            &aggregate,
+            BlockType::Aggregate,
+            &aggregate_context,
+            &projection,
+            self.store,
+            &parent,
+        )?;
         let analysis = match &aggregate {
-            Artifact::Aggregate(value) if strategy == Strategy::Vote => {
-                Some(analyze_vote(value))
-            }
+            Artifact::Aggregate(value) if strategy == Strategy::Vote => Some(analyze_vote(value)),
             _ => None,
         };
         let input_hash = canonical_hash(&(
@@ -392,12 +424,7 @@ where
             },
             0,
         );
-        append_to_branch(
-            self.session,
-            self.store,
-            branch,
-            aggregate_actum.clone(),
-        )?;
+        append_to_branch(self.session, self.store, branch, aggregate_actum.clone())?;
         self.successful += 1;
         Ok((aggregate_actum, analysis))
     }
@@ -455,9 +482,7 @@ where
                         .fan_out(
                             &branch,
                             cursor.clone(),
-                            *block,
-                            *samples,
-                            strategy.clone(),
+                            (*block, *samples, strategy.clone()),
                             pipeline.max_retries,
                             &pipeline.budget,
                         )
@@ -474,7 +499,9 @@ where
                 self.session.branches.insert(branch.clone(), cursor.clone());
                 continue;
             }
-            if let Some(Artifact::Decision(decision)) = actum.artifact.as_ref().map(Artifact::delegated) {
+            if let Some(Artifact::Decision(decision)) =
+                actum.artifact.as_ref().map(Artifact::delegated)
+            {
                 match &decision.route {
                     Route::Continue => {}
                     Route::Halt => {
