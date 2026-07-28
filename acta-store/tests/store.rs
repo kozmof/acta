@@ -49,62 +49,57 @@ fn branches_refold_without_leaking() {
 }
 
 #[test]
-fn store_rejects_invalid_supersession_chains() {
+fn store_supports_general_and_branching_revisions() {
     let mut store = MemoryStore::new();
     let old = Actum::success(
         ActId::root(),
         "old".into(),
-        Artifact::Claim(Claim {
-            statement: "old".into(),
-            refuted_by: "counter".into(),
-        }),
+        Artifact::Thought(Thought { text: "old".into() }),
         None,
         Metadata::default(),
         10,
     );
     store.append(old.clone()).unwrap();
-    let wrong_type = Actum::success(
-        old.id.clone(),
-        "wrong".into(),
-        Artifact::Assumption(Assumption {
-            premise: "new".into(),
-            scope: "scope".into(),
-        }),
-        Some(old.id.clone()),
-        Metadata::default(),
-        11,
-    );
-    assert!(matches!(
-        store.append(wrong_type),
-        Err(StoreError::SupersedesBlockMismatch { .. })
-    ));
 
-    let revision = Actum::success(
-        old.id.clone(),
-        "new".into(),
-        Artifact::Claim(Claim {
-            statement: "new".into(),
-            refuted_by: "counter".into(),
-        }),
-        Some(old.id.clone()),
-        Metadata::default(),
-        12,
-    );
-    store.append(revision).unwrap();
-    let duplicate = Actum::success(
-        old.id.clone(),
-        "newer".into(),
-        Artifact::Claim(Claim {
-            statement: "newer".into(),
-            refuted_by: "counter".into(),
-        }),
-        Some(old.id.clone()),
+    for (timestamp, premise) in [(11, "left"), (12, "right")] {
+        let revision = Actum::success(
+            ActId::root(),
+            format!("revision-{premise}"),
+            Artifact::Assumption(Assumption {
+                premise: premise.into(),
+                scope: "scope".into(),
+            }),
+            Some(old.id.clone()),
+            Metadata::default(),
+            timestamp,
+        );
+        store.append(revision).unwrap();
+    }
+
+    let missing = Actum::success(
+        ActId::root(),
+        "missing".into(),
+        Artifact::Thought(Thought { text: "new".into() }),
+        Some(ActId("unknown".into())),
         Metadata::default(),
         13,
     );
     assert!(matches!(
-        store.append(duplicate),
-        Err(StoreError::AlreadySuperseded(_))
+        store.append(missing),
+        Err(StoreError::MissingSupersedes(_))
+    ));
+
+    let wrong_position = Actum::success(
+        old.id.clone(),
+        "wrong-position".into(),
+        Artifact::Thought(Thought { text: "new".into() }),
+        Some(old.id),
+        Metadata::default(),
+        14,
+    );
+    assert!(matches!(
+        store.append(wrong_position),
+        Err(StoreError::SupersedesParentMismatch { .. })
     ));
 }
 
@@ -162,8 +157,10 @@ fn store_reconstructs_recorded_visibility_for_ref_closure() {
         .into_iter()
         .find(|id| !context.material.iter().any(|item| &item.id == id))
         .unwrap();
-    let mut metadata = Metadata::default();
-    metadata.token_budget = Some(1);
+    let metadata = Metadata {
+        token_budget: Some(1),
+        ..Metadata::default()
+    };
     let critique = Actum::success(
         second.id,
         "critique".into(),

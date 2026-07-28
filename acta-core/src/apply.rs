@@ -2,6 +2,7 @@ use crate::*;
 
 pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projection {
     let mut p = projection.clone();
+    let mut advance_pipeline = true;
     match artifact {
         Artifact::Thought(_) => {}
         Artifact::Hypothesis(_) => {
@@ -36,6 +37,7 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
                 }
                 Outcome::Inconclusive => {
                     p.inconclusive_tests.insert(x.test.clone());
+                    advance_pipeline = false;
                 }
             }
         }
@@ -72,7 +74,9 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
     // Delegation controls projection effects, but never changes the outer
     // actum's reference type.
     p.material.insert(id.clone(), artifact.clone());
-    p.control.pipeline_position += 1;
+    if advance_pipeline {
+        p.control.pipeline_position += 1;
+    }
     if let Some(remaining) = p.control.budget_remaining.as_mut() {
         *remaining = remaining.saturating_sub(1);
     }
@@ -81,11 +85,8 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
 
 pub fn apply_actum(projection: &Projection, actum: &Actum) -> Projection {
     let Some(artifact) = &actum.artifact else {
-        let mut p = projection.clone();
-        if let Some(remaining) = p.control.budget_remaining.as_mut() {
-            *remaining = remaining.saturating_sub(1);
-        }
-        return p;
+        // Failed executions are outside the Artifact sum and skipped by the fold.
+        return projection.clone();
     };
     let mut p = apply(projection, &actum.id, artifact);
     if let Some(old) = &actum.supersedes {

@@ -338,17 +338,24 @@ where
         }
     }
 
-    fn charge(
-        &mut self,
-        budget: &super::Budget,
-        cost_micros: u64,
-    ) -> Result<(), super::EngineError> {
+    fn charge(&mut self, cost_micros: u64) {
         self.cost_micros = self.cost_micros.saturating_add(cost_micros);
-        if budget.cost_ceiling_micros > 0 && self.cost_micros > budget.cost_ceiling_micros {
-            Err(super::EngineError::BudgetExhausted)
-        } else {
-            Ok(())
-        }
+    }
+
+    fn post_call_budget_reject(&self, budget: &super::Budget) -> Option<Reject> {
+        let detail =
+            if budget.cost_ceiling_micros > 0 && self.cost_micros > budget.cost_ceiling_micros {
+                "cost ceiling exceeded"
+            } else if self.started.elapsed() >= budget.wall_clock {
+                "wall-clock limit exceeded"
+            } else {
+                return None;
+            };
+        Some(Reject {
+            rule: "budget.exhausted".into(),
+            field: "budget".into(),
+            detail: detail.into(),
+        })
     }
 
     fn input_hash(
@@ -357,18 +364,12 @@ where
         projection: &Projection,
         sample_index: Option<usize>,
     ) -> String {
-        canonical_hash(&(
+        proposal_input_hash(
             block,
             projection,
-            RENDER_POLICY_VERSION,
-            SERIALIZE_TEMPLATE_VERSION,
-            PARSE_VERSION,
-            VALIDATE_VERSION,
-            self.producer.producer_identity(),
-            self.producer.sampling_parameters(),
-            self.producer.render_token_budget(),
-            sample_index,
-        ))
+            &self.metadata(None, 0, 0, 0, vec![]),
+            &sample_index,
+        )
     }
 
     fn metadata(
@@ -399,6 +400,21 @@ where
         }
     }
 
+    fn record_failure(
+        &mut self,
+        parent: ActId,
+        input_hash: String,
+        block: BlockType,
+        reject: Reject,
+        metadata: Metadata,
+    ) -> Result<(), super::EngineError> {
+        let failed = Actum::failure(parent, input_hash, block, reject, metadata, now_ms());
+        self.store.append(failed.clone())?;
+        self.session.record(&failed);
+        self.failed += 1;
+        Ok(())
+    }
+
     async fn propose_one(
         &mut self,
         parent: ActId,
@@ -420,28 +436,101 @@ where
             let input_hash = self.input_hash(block, &projection, sample_index);
             let call_started = Instant::now();
             let mut call_cost = 0;
+            let mut invoked = false;
             let proposal = if sample_index.is_none() {
                 if let Some(hit) = self.cache.get(&input_hash).await {
                     hit
                 } else {
-                    let proposal = self
+                    invoked = true;
+                    match self
                         .producer
                         .propose_with_metadata(&prompt, sample_index)
-                        .await?;
-                    call_cost = proposal.cost_micros;
-                    self.charge(budget, call_cost)?;
-                    proposal
+                        .await
+                    {
+                        Ok(proposal) => proposal,
+                        Err(error) => {
+                            let latency = call_started.elapsed().as_millis() as u64;
+                            let effect_cost = error.cost_micros();
+                            let effect_tools = error.tool_calls();
+                            self.charge(effect_cost);
+                            let reject = Reject {
+                                rule: "produce.error".into(),
+                                field: "producer".into(),
+                                detail: error.to_string(),
+                            };
+                            self.record_failure(
+                                parent.clone(),
+                                input_hash,
+                                block,
+                                reject,
+                                self.metadata(
+                                    None,
+                                    attempts as u64,
+                                    effect_cost,
+                                    latency,
+                                    effect_tools,
+                                ),
+                            )?;
+                            return Err(error.into());
+                        }
+                    }
                 }
             } else {
-                let proposal = self
+                invoked = true;
+                match self
                     .producer
                     .propose_with_metadata(&prompt, sample_index)
-                    .await?;
-                call_cost = proposal.cost_micros;
-                self.charge(budget, call_cost)?;
-                proposal
+                    .await
+                {
+                    Ok(proposal) => proposal,
+                    Err(error) => {
+                        let latency = call_started.elapsed().as_millis() as u64;
+                        let effect_cost = error.cost_micros();
+                        let effect_tools = error.tool_calls();
+                        self.charge(effect_cost);
+                        let reject = Reject {
+                            rule: "produce.error".into(),
+                            field: "producer".into(),
+                            detail: error.to_string(),
+                        };
+                        self.record_failure(
+                            parent.clone(),
+                            input_hash,
+                            block,
+                            reject,
+                            self.metadata(
+                                None,
+                                attempts as u64,
+                                effect_cost,
+                                latency,
+                                effect_tools,
+                            ),
+                        )?;
+                        return Err(error.into());
+                    }
+                }
             };
             let call_latency = call_started.elapsed().as_millis() as u64;
+            if invoked {
+                call_cost = proposal.cost_micros;
+                self.charge(call_cost);
+                if let Some(reject) = self.post_call_budget_reject(budget) {
+                    self.record_failure(
+                        parent.clone(),
+                        input_hash,
+                        block,
+                        reject,
+                        self.metadata(
+                            Some(proposal.raw),
+                            attempts as u64,
+                            call_cost,
+                            call_latency,
+                            proposal.tool_calls,
+                        ),
+                    )?;
+                    return Err(super::EngineError::BudgetExhausted);
+                }
+            }
             let decoded = parse_raw(&proposal.raw)
                 .map_err(|error| Reject {
                     rule: "parse.json".into(),
@@ -535,15 +624,88 @@ where
                     .await
             }));
         }
-        let mut siblings = Vec::with_capacity(samples);
+        let mut outcomes = Vec::with_capacity(samples);
         for (sample_index, task) in tasks.into_iter().enumerate() {
-            let proposal = task
-                .await
-                .map_err(|error| super::EngineError::System(error.to_string()))??;
-            let call_cost = proposal.cost_micros;
-            self.charge(budget, call_cost)?;
-            let call_latency = fanout_started.elapsed().as_millis() as u64;
+            outcomes.push((sample_index, task.await));
+        }
+        let mut siblings = Vec::with_capacity(samples);
+        let mut terminal_error = None;
+        for (sample_index, outcome) in outcomes {
             let input_hash = self.input_hash(block, &projection, Some(sample_index));
+            let proposal = match outcome {
+                Ok(Ok(proposal)) => proposal,
+                Ok(Err(error)) => {
+                    let effect_cost = error.cost_micros();
+                    let effect_tools = error.tool_calls();
+                    self.charge(effect_cost);
+                    let reject = Reject {
+                        rule: "produce.error".into(),
+                        field: "producer".into(),
+                        detail: error.to_string(),
+                    };
+                    self.record_failure(
+                        parent.clone(),
+                        input_hash,
+                        block,
+                        reject,
+                        self.metadata(
+                            None,
+                            0,
+                            effect_cost,
+                            fanout_started.elapsed().as_millis() as u64,
+                            effect_tools,
+                        ),
+                    )?;
+                    if terminal_error.is_none() {
+                        terminal_error = Some(super::EngineError::Produce(error));
+                    }
+                    continue;
+                }
+                Err(error) => {
+                    let reject = Reject {
+                        rule: "produce.join".into(),
+                        field: "producer".into(),
+                        detail: error.to_string(),
+                    };
+                    self.record_failure(
+                        parent.clone(),
+                        input_hash,
+                        block,
+                        reject,
+                        self.metadata(
+                            None,
+                            0,
+                            0,
+                            fanout_started.elapsed().as_millis() as u64,
+                            vec![],
+                        ),
+                    )?;
+                    if terminal_error.is_none() {
+                        terminal_error = Some(super::EngineError::System(error.to_string()));
+                    }
+                    continue;
+                }
+            };
+            let call_cost = proposal.cost_micros;
+            self.charge(call_cost);
+            let call_latency = fanout_started.elapsed().as_millis() as u64;
+            if let Some(reject) = self.post_call_budget_reject(budget) {
+                self.record_failure(
+                    parent.clone(),
+                    input_hash,
+                    block,
+                    reject,
+                    self.metadata(
+                        Some(proposal.raw),
+                        0,
+                        call_cost,
+                        call_latency,
+                        proposal.tool_calls,
+                    ),
+                )?;
+                terminal_error = Some(super::EngineError::BudgetExhausted);
+                continue;
+            }
             let decoded = parse_raw(&proposal.raw)
                 .map_err(|error| Reject {
                     rule: "parse.json".into(),
@@ -588,8 +750,11 @@ where
                     self.store.append(failed.clone())?;
                     self.session.record(&failed);
                     self.failed += 1;
-                    if max_retries == 0 {
-                        return Err(super::EngineError::Reject(reject));
+                    if max_retries == 0 || terminal_error.is_some() {
+                        if terminal_error.is_none() {
+                            terminal_error = Some(super::EngineError::Reject(reject));
+                        }
+                        continue;
                     }
                     // Retry this draw without moving the named branch; only the
                     // completed aggregate advances it.
@@ -609,6 +774,9 @@ where
                     siblings.push((retry.id, artifact));
                 }
             }
+        }
+        if let Some(error) = terminal_error {
+            return Err(error);
         }
         if strategy == Strategy::Vote {
             loop {
@@ -681,13 +849,70 @@ where
                 loop {
                     self.gate(budget)?;
                     let started = Instant::now();
-                    let proposal = self
+                    let proposal = match self
                         .producer
                         .propose_with_metadata(&encode(&synthesis_context), None)
-                        .await?;
+                        .await
+                    {
+                        Ok(proposal) => proposal,
+                        Err(error) => {
+                            let latency = started.elapsed().as_millis() as u64;
+                            let effect_cost = error.cost_micros();
+                            let effect_tools = error.tool_calls();
+                            self.charge(effect_cost);
+                            let metadata = self.metadata(
+                                None,
+                                attempt as u64,
+                                effect_cost,
+                                latency,
+                                effect_tools,
+                            );
+                            let input_hash = proposal_input_hash(
+                                BlockType::Aggregate,
+                                &projection,
+                                &metadata,
+                                &(&expected_siblings, attempt),
+                            );
+                            self.record_failure(
+                                parent.clone(),
+                                input_hash,
+                                BlockType::Aggregate,
+                                Reject {
+                                    rule: "produce.error".into(),
+                                    field: "producer".into(),
+                                    detail: error.to_string(),
+                                },
+                                metadata,
+                            )?;
+                            return Err(error.into());
+                        }
+                    };
                     let proposal_cost = proposal.cost_micros;
-                    self.charge(budget, proposal_cost)?;
+                    self.charge(proposal_cost);
                     let latency = started.elapsed().as_millis() as u64;
+                    if let Some(reject) = self.post_call_budget_reject(budget) {
+                        let metadata = self.metadata(
+                            Some(proposal.raw),
+                            attempt as u64,
+                            proposal_cost,
+                            latency,
+                            proposal.tool_calls,
+                        );
+                        let input_hash = proposal_input_hash(
+                            BlockType::Aggregate,
+                            &projection,
+                            &metadata,
+                            &(&expected_siblings, attempt),
+                        );
+                        self.record_failure(
+                            parent.clone(),
+                            input_hash,
+                            BlockType::Aggregate,
+                            reject,
+                            metadata,
+                        )?;
+                        return Err(super::EngineError::BudgetExhausted);
+                    }
                     let decoded = parse_raw(&proposal.raw)
                         .map_err(|error| Reject {
                             rule: "parse.json".into(),
@@ -732,29 +957,26 @@ where
                             break artifact;
                         }
                         Err(reject) => {
-                            let input_hash = canonical_hash(&(
+                            let metadata = self.metadata(
+                                Some(proposal.raw),
+                                attempt as u64,
+                                proposal_cost,
+                                latency,
+                                proposal.tool_calls,
+                            );
+                            let input_hash = proposal_input_hash(
                                 BlockType::Aggregate,
                                 &projection,
-                                &expected_siblings,
-                                attempt,
-                            ));
-                            let failed = Actum::failure(
+                                &metadata,
+                                &(&expected_siblings, attempt),
+                            );
+                            self.record_failure(
                                 parent.clone(),
                                 input_hash,
                                 BlockType::Aggregate,
                                 reject.clone(),
-                                self.metadata(
-                                    Some(proposal.raw),
-                                    attempt as u64,
-                                    proposal_cost,
-                                    latency,
-                                    proposal.tool_calls,
-                                ),
-                                now_ms(),
-                            );
-                            self.store.append(failed.clone())?;
-                            self.session.record(&failed);
-                            self.failed += 1;
+                                metadata,
+                            )?;
                             if attempt >= max_retries {
                                 return Err(super::EngineError::Reject(reject));
                             }
@@ -788,27 +1010,28 @@ where
             Artifact::Aggregate(value) if strategy == Strategy::Vote => Some(analyze_vote(value)),
             _ => None,
         };
-        let input_hash = canonical_hash(&(
+        let aggregate_metadata = Metadata {
+            producer: aggregate_producer,
+            ..self.metadata(
+                None,
+                0,
+                aggregate_cost,
+                aggregate_latency,
+                aggregate_tool_calls,
+            )
+        };
+        let input_hash = proposal_input_hash(
             BlockType::Aggregate,
             &projection,
-            &strategy,
-            siblings.iter().map(|x| &x.0).collect::<Vec<_>>(),
-        ));
+            &aggregate_metadata,
+            &(&strategy, siblings.iter().map(|x| &x.0).collect::<Vec<_>>()),
+        );
         let aggregate_actum = Actum::success(
             parent,
             input_hash,
             aggregate,
             None,
-            Metadata {
-                producer: aggregate_producer,
-                ..self.metadata(
-                    None,
-                    0,
-                    aggregate_cost,
-                    aggregate_latency,
-                    aggregate_tool_calls,
-                )
-            },
+            aggregate_metadata,
             now_ms(),
         );
         self.store.append(aggregate_actum.clone())?;

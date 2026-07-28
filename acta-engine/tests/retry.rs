@@ -59,6 +59,146 @@ async fn rejection_is_recorded_then_bounded_retry_succeeds() {
     );
 }
 
+struct AlwaysFails;
+
+#[async_trait]
+impl Propose for AlwaysFails {
+    async fn propose(&self, _: &Context, _: Option<usize>) -> Result<String, ProduceError> {
+        Err(ProduceError::Effect {
+            message: "provider offline".into(),
+            cost_micros: 9,
+            tool_calls: vec![ToolCall {
+                name: "lookup".into(),
+                input: "question".into(),
+                pinned_result: "partial result".into(),
+            }],
+        })
+    }
+}
+
+#[tokio::test]
+async fn producer_error_is_recorded_before_returning() {
+    let producer = Arc::new(AlwaysFails);
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![PipelineNode::Block(BlockType::Thought)],
+        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        max_retries: 0,
+    };
+
+    let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run("main", &pipeline)
+        .await;
+    assert!(matches!(result, Err(EngineError::Produce(_))));
+    let failed = store.acta().next().unwrap();
+    assert!(matches!(
+        &failed.execution,
+        Execution::Failure { rule, detail, .. }
+            if rule == "produce.error" && detail.contains("provider offline")
+    ));
+    assert!(session.acta.contains(&failed.id));
+    assert_eq!(failed.metadata.cost_micros, 9);
+    assert_eq!(failed.metadata.tool_calls.len(), 1);
+    assert_eq!(
+        failed.metadata.tool_calls[0].pinned_result,
+        "partial result"
+    );
+}
+
+struct SlowSuccess;
+
+#[async_trait]
+impl Propose for SlowSuccess {
+    async fn propose(&self, _: &Context, _: Option<usize>) -> Result<String, ProduceError> {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        serde_json::to_string(&Artifact::Thought(Thought {
+            text: "late".into(),
+        }))
+        .map_err(|error| ProduceError::Other(error.to_string()))
+    }
+}
+
+#[tokio::test]
+async fn wall_clock_overrun_is_recorded_as_failure() {
+    let producer = Arc::new(SlowSuccess);
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![PipelineNode::Block(BlockType::Thought)],
+        budget: Budget::bounded(10, 0, Duration::from_millis(20)).unwrap(),
+        max_retries: 0,
+    };
+
+    let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run("main", &pipeline)
+        .await;
+    assert!(matches!(result, Err(EngineError::BudgetExhausted)));
+    let failed = store.acta().next().unwrap();
+    assert!(matches!(
+        &failed.execution,
+        Execution::Failure { rule, detail, .. }
+            if rule == "budget.exhausted" && detail.contains("wall-clock")
+    ));
+    assert!(failed.metadata.raw_rejected.is_some());
+}
+
+struct OneFanOutCallFails;
+
+#[async_trait]
+impl Propose for OneFanOutCallFails {
+    async fn propose(&self, _: &Context, sample: Option<usize>) -> Result<String, ProduceError> {
+        if sample == Some(1) {
+            return Err(ProduceError::Other("draw failed".into()));
+        }
+        serde_json::to_string(&Artifact::Thought(Thought {
+            text: format!("draw-{sample:?}"),
+        }))
+        .map_err(|error| ProduceError::Other(error.to_string()))
+    }
+}
+
+#[tokio::test]
+async fn fan_out_records_every_spawned_result_when_one_call_fails() {
+    let producer = Arc::new(OneFanOutCallFails);
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![PipelineNode::FanOut {
+            block: BlockType::Thought,
+            samples: 3,
+            strategy: Strategy::Rank,
+        }],
+        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        max_retries: 0,
+    };
+
+    let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run("main", &pipeline)
+        .await;
+    assert!(matches!(result, Err(EngineError::Produce(_))));
+    assert_eq!(store.acta().count(), 3);
+    assert_eq!(
+        store
+            .acta()
+            .filter(|actum| matches!(actum.execution, Execution::Success))
+            .count(),
+        2
+    );
+    assert_eq!(
+        store
+            .acta()
+            .filter(|actum| matches!(actum.execution, Execution::Failure { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(session.acta.len(), 3);
+    assert_eq!(session.branches["main"], ActId::root());
+}
+
 struct PartialFanOutFailure {
     sample_zero_calls: AtomicUsize,
 }

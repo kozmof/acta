@@ -91,9 +91,29 @@ fn test_lifecycle_all_outcomes() {
             Outcome::Inconclusive => {
                 assert!(p.pending_tests.contains_key(&test));
                 assert!(p.inconclusive_tests.contains(&test));
+                assert_eq!(p.control.pipeline_position, 0);
             }
         }
     }
+}
+
+#[test]
+fn failed_actum_is_a_fold_noop() {
+    let mut root = Projection::new("goal");
+    root.control.budget_remaining = Some(5);
+    let failed = Actum::failure(
+        ActId::root(),
+        "input".into(),
+        BlockType::Thought,
+        Reject {
+            rule: "produce.error".into(),
+            field: "producer".into(),
+            detail: "offline".into(),
+        },
+        Metadata::default(),
+        1,
+    );
+    assert_eq!(apply_actum(&root, &failed), root);
 }
 
 #[test]

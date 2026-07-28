@@ -1,4 +1,4 @@
-use crate::{canonical_hash, Artifact, BlockType};
+use crate::{canonical_hash, Artifact, BlockType, Projection};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -96,6 +96,26 @@ impl Default for Metadata {
         }
     }
 }
+
+/// Build the memoization/input identity shared by every producer path.
+pub fn proposal_input_hash<T: serde::Serialize>(
+    block: BlockType,
+    projection: &Projection,
+    metadata: &Metadata,
+    variation: &T,
+) -> String {
+    canonical_hash(&(
+        block,
+        projection,
+        &metadata.stages,
+        &metadata.producer,
+        &metadata.model,
+        &metadata.sampling,
+        metadata.token_budget,
+        variation,
+    ))
+}
+
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Execution {

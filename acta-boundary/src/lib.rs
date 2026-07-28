@@ -73,7 +73,29 @@ pub enum ProduceError {
     Malformed(String),
     #[error("producer failed: {0}")]
     Other(String),
+    #[error("producer failed after effects: {message}")]
+    Effect {
+        message: String,
+        cost_micros: u64,
+        tool_calls: Vec<ToolCall>,
+    },
 }
+impl ProduceError {
+    pub fn cost_micros(&self) -> u64 {
+        match self {
+            Self::Effect { cost_micros, .. } => *cost_micros,
+            _ => 0,
+        }
+    }
+
+    pub fn tool_calls(&self) -> Vec<ToolCall> {
+        match self {
+            Self::Effect { tool_calls, .. } => tool_calls.clone(),
+            _ => vec![],
+        }
+    }
+}
+
 #[async_trait]
 pub trait Propose: Send + Sync {
     fn producer_kind(&self) -> ProducerKind {

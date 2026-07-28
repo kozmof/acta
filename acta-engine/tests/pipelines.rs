@@ -67,12 +67,13 @@ impl ContextProducer {
                 test: Self::target(context, &[BlockType::Test])?,
                 observation: "signal".into(),
                 source: "fixture".into(),
-                outcome: if self.evidence_outcome == Outcome::Fail
-                    && self.evidence_calls.fetch_add(1, Ordering::SeqCst) > 0
-                {
-                    Outcome::Pass
-                } else {
-                    self.evidence_outcome.clone()
+                outcome: match self.evidence_outcome {
+                    Outcome::Fail | Outcome::Inconclusive
+                        if self.evidence_calls.fetch_add(1, Ordering::SeqCst) > 0 =>
+                    {
+                        Outcome::Pass
+                    }
+                    _ => self.evidence_outcome.clone(),
                 },
             }),
             BlockType::Decision => {
@@ -228,6 +229,28 @@ async fn failed_evidence_forces_backtrack_but_remains_recorded() {
 }
 
 #[tokio::test]
+async fn inconclusive_evidence_repeats_the_evidence_position() {
+    let nodes = vec![
+        PipelineNode::Block(BlockType::Thought),
+        PipelineNode::Block(BlockType::Hypothesis),
+        PipelineNode::Block(BlockType::Test),
+        PipelineNode::Block(BlockType::Evidence),
+        PipelineNode::Block(BlockType::Decision),
+    ];
+    let (report, _, store) = run(nodes, Outcome::Inconclusive).await;
+    assert_eq!(report.successful_acta, 6);
+    let outcomes = store
+        .acta()
+        .filter_map(|actum| match actum.artifact.as_ref() {
+            Some(Artifact::Evidence(value)) => Some(value.outcome.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(outcomes.contains(&Outcome::Inconclusive));
+    assert!(outcomes.contains(&Outcome::Pass));
+}
+
+#[tokio::test]
 async fn five_way_vote_reports_agreement_and_pivotality() {
     let nodes = vec![
         PipelineNode::Block(BlockType::Thought),
@@ -280,7 +303,7 @@ async fn rank_and_synthesize_fan_out_are_executable() {
             samples: 3,
             strategy: strategy.clone(),
         }];
-        let (report, _, store) = run(nodes, Outcome::Pass).await;
+        let (report, session, store) = run(nodes, Outcome::Pass).await;
         assert_eq!(report.successful_acta, 4);
         let aggregate = store
             .acta()
@@ -291,6 +314,21 @@ async fn rank_and_synthesize_fan_out_are_executable() {
             .unwrap();
         assert_eq!(aggregate.strategy, strategy);
         assert_eq!(aggregate.siblings.len(), 3);
+        let aggregate_actum = store
+            .acta()
+            .find(|actum| matches!(actum.artifact, Some(Artifact::Aggregate(_))))
+            .unwrap();
+        let input_projection =
+            acta_store::replay_checked(&session, &store, &aggregate_actum.parent).unwrap();
+        assert_eq!(
+            aggregate_actum.input_hash,
+            proposal_input_hash(
+                BlockType::Aggregate,
+                &input_projection,
+                &aggregate_actum.metadata,
+                &(&strategy, aggregate.siblings.iter().collect::<Vec<_>>()),
+            )
+        );
     }
 }
 
@@ -518,6 +556,15 @@ async fn producer_tool_calls_are_pinned_in_the_actum() {
     assert_eq!(actum.metadata.cost_micros, 37);
     assert_eq!(report.cost_micros, 37);
     assert_eq!(actum.metadata.tool_calls[0].pinned_result, "42");
+    assert_eq!(
+        actum.input_hash,
+        proposal_input_hash(
+            BlockType::Thought,
+            &session.root,
+            &actum.metadata,
+            &None::<usize>,
+        )
+    );
 }
 
 #[tokio::test]
@@ -572,10 +619,19 @@ fn human_injection_is_registered_in_the_session_trace() {
     let actum = inject_human(&mut store, &mut session, "main", BlockType::Thought, &raw).unwrap();
     assert!(session.acta.contains(&actum.id));
     assert_eq!(session.branches["main"], actum.id);
+    assert_eq!(
+        actum.input_hash,
+        proposal_input_hash(
+            BlockType::Thought,
+            &Projection::new("goal"),
+            &actum.metadata,
+            &raw,
+        )
+    );
 }
 
 #[tokio::test]
-async fn reported_cost_over_ceiling_is_not_committed() {
+async fn reported_cost_over_ceiling_is_recorded_as_failure() {
     let producer = Arc::new(ToolRecordingProducer);
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
@@ -590,7 +646,16 @@ async fn reported_cost_over_ceiling_is_not_committed() {
         .run("main", &pipeline)
         .await;
     assert!(matches!(result, Err(EngineError::BudgetExhausted)));
-    assert_eq!(store.acta().count(), 0);
-    assert!(session.acta.is_empty());
+    assert_eq!(store.acta().count(), 1);
+    let failed = store.acta().next().unwrap();
+    assert!(matches!(
+        &failed.execution,
+        Execution::Failure { rule, .. } if rule == "budget.exhausted"
+    ));
+    assert_eq!(failed.metadata.cost_micros, 37);
+    assert_eq!(failed.metadata.tool_calls.len(), 1);
+    assert_eq!(failed.metadata.tool_calls[0].pinned_result, "42");
+    assert!(failed.metadata.raw_rejected.is_some());
+    assert!(session.acta.contains(&failed.id));
     assert_eq!(session.branches["main"], ActId::root());
 }

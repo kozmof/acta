@@ -1,7 +1,7 @@
 use crate::ActaStore;
 use acta_core::{
-    apply_actum, canonical_hash, parent_path, validate, ActId, Actum, BlockType, Context, Exhibit,
-    ExhibitRole, FoldError, Metadata, Move, ProducerKind, Projection, Reject,
+    apply_actum, parent_path, proposal_input_hash, validate, ActId, Actum, BlockType, Context,
+    Exhibit, ExhibitRole, FoldError, Metadata, Move, ProducerKind, Projection, Reject,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -203,20 +203,18 @@ pub fn merge_commuting_suffix<S: ActaStore>(
             actum: source_id.clone(),
             source,
         })?;
-        let input_hash =
-            canonical_hash(&(artifact.block(), &projection, "commuting-merge", &source_id));
-        let actum = Actum::success(
-            parent,
-            input_hash,
-            artifact,
-            None,
-            Metadata {
-                producer: ProducerKind::Engine,
-                model: Some("acta-store::merge_commuting_suffix".into()),
-                ..Metadata::default()
-            },
-            0,
+        let metadata = Metadata {
+            producer: ProducerKind::Engine,
+            model: Some("acta-store::merge_commuting_suffix".into()),
+            ..Metadata::default()
+        };
+        let input_hash = proposal_input_hash(
+            artifact.block(),
+            &projection,
+            &metadata,
+            &("commuting-merge", &source_id),
         );
+        let actum = Actum::success(parent, input_hash, artifact, None, metadata, 0);
         store.append(actum.clone())?;
         projection = apply_actum(&projection, &actum);
         parent = actum.id.clone();

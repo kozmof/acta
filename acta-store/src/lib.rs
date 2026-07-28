@@ -33,12 +33,8 @@ pub enum StoreError {
     MissingReference(ActId),
     #[error("superseded actum does not exist: {0}")]
     MissingSupersedes(ActId),
-    #[error("supersession changes block type: old={old:?}, new={new:?}")]
-    SupersedesBlockMismatch { old: BlockType, new: BlockType },
-    #[error("actum has already been superseded: {0}")]
-    AlreadySuperseded(ActId),
-    #[error("superseded actum is not active at the revision parent: {0}")]
-    SupersedesInactive(ActId),
+    #[error("revision parent must equal the superseded actum parent: expected={expected}, actual={actual}")]
+    SupersedesParentMismatch { expected: ActId, actual: ActId },
 }
 pub trait ActaStore: TraceView + ValidationView {
     fn append(&mut self, actum: Actum) -> Result<(), StoreError>;
@@ -131,30 +127,11 @@ impl MemoryStore {
             .acta
             .get(old_id)
             .ok_or_else(|| StoreError::MissingSupersedes(old_id.clone()))?;
-        if self.acta.values().any(|existing| {
-            existing.supersedes.as_ref() == Some(old_id)
-                && matches!(existing.execution, Execution::Success)
-        }) {
-            return Err(StoreError::AlreadySuperseded(old_id.clone()));
-        }
-        let (Some(old_block), Some(new_block)) = (old.block(), actum.block()) else {
-            return Err(StoreError::MissingSupersedes(old_id.clone()));
-        };
-        if old_block != new_block {
-            return Err(StoreError::SupersedesBlockMismatch {
-                old: old_block,
-                new: new_block,
+        if actum.parent != old.parent {
+            return Err(StoreError::SupersedesParentMismatch {
+                expected: old.parent.clone(),
+                actual: actum.parent.clone(),
             });
-        }
-        let projection = project(self, &Projection::default(), &actum.parent)
-            .map_err(|_| StoreError::SupersedesInactive(old_id.clone()))?;
-        let active = projection.active.claims.contains_key(old_id)
-            || projection.active.assumptions.contains_key(old_id)
-            || projection.active.hypotheses.contains_key(old_id)
-            || projection.active.evidence.contains_key(old_id)
-            || projection.active.decisions.contains_key(old_id);
-        if !active {
-            return Err(StoreError::SupersedesInactive(old_id.clone()));
         }
         Ok(())
     }
