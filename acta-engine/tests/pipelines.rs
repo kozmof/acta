@@ -1,7 +1,7 @@
 use acta_boundary::{ProduceError, Propose};
 use acta_core::*;
 use acta_engine::*;
-use acta_store::{MemoryStore, Session};
+use acta_store::{ActaStore, MemoryStore, Session};
 use async_trait::async_trait;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -290,4 +290,158 @@ async fn rank_and_synthesize_fan_out_are_executable() {
         assert_eq!(aggregate.strategy, strategy);
         assert_eq!(aggregate.siblings.len(), 3);
     }
+}
+
+struct WidenToThree;
+impl AdaptiveFanOut for WidenToThree {
+    fn additional_samples(&self, _: &VoteAnalysis, current: usize) -> usize {
+        3_usize.saturating_sub(current)
+    }
+}
+
+#[tokio::test]
+async fn adaptive_vote_widens_with_fresh_samples() {
+    let producer = Arc::new(ContextProducer {
+        calls: AtomicUsize::new(0),
+        evidence_outcome: Outcome::Pass,
+        evidence_calls: AtomicUsize::new(0),
+    });
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::Block(BlockType::Claim),
+            PipelineNode::FanOut {
+                block: BlockType::Decision,
+                samples: 2,
+                strategy: Strategy::Vote,
+            },
+        ],
+        budget: budget(),
+        max_retries: 0,
+    };
+    let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .with_adaptive_fan_out(Arc::new(WidenToThree))
+        .run("main", &pipeline)
+        .await
+        .unwrap();
+    assert_eq!(report.vote_analyses[0].agreement_denominator, 3);
+    let aggregate = store
+        .acta()
+        .find_map(|actum| match actum.artifact.as_ref() {
+            Some(Artifact::Aggregate(value)) => Some(value),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(aggregate.siblings.len(), 3);
+}
+
+#[tokio::test]
+async fn nested_subpipeline_executes_as_one_composable_pipeline() {
+    let nodes = vec![PipelineNode::SubPipeline(vec![
+        PipelineNode::Block(BlockType::Thought),
+        PipelineNode::SubPipeline(vec![PipelineNode::Block(BlockType::Decision)]),
+        PipelineNode::Block(BlockType::Output),
+    ])];
+    assert_eq!(run(nodes, Outcome::Pass).await.0.successful_acta, 3);
+}
+
+struct ConcurrentNotes {
+    active: AtomicUsize,
+    max_active: AtomicUsize,
+}
+
+#[async_trait]
+impl Propose for ConcurrentNotes {
+    async fn propose(&self, context: &Context, _: Option<usize>) -> Result<String, ProduceError> {
+        let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_active.fetch_max(active, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        let artifact = match context.move_.block {
+            BlockType::Thought => Artifact::Thought(Thought {
+                text: "note".into(),
+            }),
+            BlockType::Assumption => Artifact::Assumption(Assumption {
+                premise: "premise".into(),
+                scope: "scope".into(),
+            }),
+            other => return Err(ProduceError::Other(format!("unexpected {other:?}"))),
+        };
+        serde_json::to_string(&artifact).map_err(|error| ProduceError::Other(error.to_string()))
+    }
+}
+
+#[tokio::test]
+async fn commuting_segment_is_executed_concurrently() {
+    let producer = Arc::new(ConcurrentNotes {
+        active: AtomicUsize::new(0),
+        max_active: AtomicUsize::new(0),
+    });
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::Block(BlockType::Assumption),
+        ],
+        budget: budget(),
+        max_retries: 0,
+    };
+    Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .run("main", &pipeline)
+        .await
+        .unwrap();
+    assert_eq!(producer.max_active.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn frontier_search_selects_the_highest_scoring_positions() {
+    let producer = Arc::new(ContextProducer {
+        calls: AtomicUsize::new(0),
+        evidence_outcome: Outcome::Pass,
+        evidence_calls: AtomicUsize::new(0),
+    });
+    let mut store = MemoryStore::new();
+    let thought = Actum::success(
+        ActId::root(),
+        "t".into(),
+        Artifact::Thought(Thought { text: "t".into() }),
+        None,
+        Metadata::default(),
+        1,
+    );
+    let claim = Actum::success(
+        ActId::root(),
+        "c".into(),
+        Artifact::Claim(Claim {
+            statement: "c".into(),
+            refuted_by: "x".into(),
+        }),
+        None,
+        Metadata::default(),
+        2,
+    );
+    store.append(thought.clone()).unwrap();
+    store.append(claim.clone()).unwrap();
+    let mut session = Session::new("goal");
+    session.frontier = [thought.id.clone(), claim.id.clone()].into_iter().collect();
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::Block(BlockType::Thought),
+        ],
+        budget: budget(),
+        max_retries: 0,
+    };
+    let reports = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_frontier("search", 1, &pipeline, |p| p.active.claims.len() as i64)
+        .await
+        .unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(store.get(&reports[0].tip).unwrap().parent, claim.id);
 }

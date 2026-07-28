@@ -54,6 +54,8 @@ pub enum EngineError {
     Store(#[from] StoreError),
     #[error("fan-out requires samples")]
     EmptyFanOut,
+    #[error("invalid pipeline graph: {0}")]
+    InvalidPipelineGraph(String),
     #[error("system error: {0}")]
     System(String),
 }

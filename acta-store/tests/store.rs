@@ -47,3 +47,63 @@ fn branches_refold_without_leaking() {
     assert_eq!(rp.active.hypotheses.len(), 1);
     assert!(rp.active.assumptions.is_empty());
 }
+
+#[test]
+fn store_rejects_invalid_supersession_chains() {
+    let mut store = MemoryStore::new();
+    let old = Actum::success(
+        ActId::root(),
+        "old".into(),
+        Artifact::Claim(Claim {
+            statement: "old".into(),
+            refuted_by: "counter".into(),
+        }),
+        None,
+        Metadata::default(),
+        10,
+    );
+    store.append(old.clone()).unwrap();
+    let wrong_type = Actum::success(
+        old.id.clone(),
+        "wrong".into(),
+        Artifact::Assumption(Assumption {
+            premise: "new".into(),
+            scope: "scope".into(),
+        }),
+        Some(old.id.clone()),
+        Metadata::default(),
+        11,
+    );
+    assert!(matches!(
+        store.append(wrong_type),
+        Err(StoreError::SupersedesBlockMismatch { .. })
+    ));
+
+    let revision = Actum::success(
+        old.id.clone(),
+        "new".into(),
+        Artifact::Claim(Claim {
+            statement: "new".into(),
+            refuted_by: "counter".into(),
+        }),
+        Some(old.id.clone()),
+        Metadata::default(),
+        12,
+    );
+    store.append(revision).unwrap();
+    let duplicate = Actum::success(
+        old.id.clone(),
+        "newer".into(),
+        Artifact::Claim(Claim {
+            statement: "newer".into(),
+            refuted_by: "counter".into(),
+        }),
+        Some(old.id.clone()),
+        Metadata::default(),
+        13,
+    );
+    assert!(matches!(
+        store.append(duplicate),
+        Err(StoreError::AlreadySuperseded(_))
+    ));
+}

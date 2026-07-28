@@ -1,4 +1,4 @@
-use acta_boundary::render_active;
+use acta_boundary::{render_active_versioned, UnsupportedRenderPolicy};
 use acta_core::{project, ActId, Projection, TraceView};
 use std::collections::BTreeSet;
 
@@ -7,7 +7,7 @@ pub fn visibility_cone<V: TraceView>(
     root: &Projection,
     all: &[ActId],
     target: &ActId,
-) -> BTreeSet<ActId> {
+) -> Result<BTreeSet<ActId>, UnsupportedRenderPolicy> {
     let mut cone = BTreeSet::from([target.clone()]);
     loop {
         let before = cone.len();
@@ -25,13 +25,14 @@ pub fn visibility_cone<V: TraceView>(
             let Ok(projection) = project(view, root, &actum.parent) else {
                 continue;
             };
-            let context = render_active(&projection, block);
+            let context =
+                render_active_versioned(&projection, block, &actum.metadata.stages.render)?;
             if context.material.iter().any(|item| cone.contains(&item.id)) {
                 cone.insert(id.clone());
             }
         }
         if cone.len() == before {
-            return cone;
+            return Ok(cone);
         }
     }
 }

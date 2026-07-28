@@ -27,6 +27,12 @@ pub enum StoreError {
     MissingReference(ActId),
     #[error("superseded actum does not exist: {0}")]
     MissingSupersedes(ActId),
+    #[error("supersession changes block type: old={old:?}, new={new:?}")]
+    SupersedesBlockMismatch { old: BlockType, new: BlockType },
+    #[error("actum has already been superseded: {0}")]
+    AlreadySuperseded(ActId),
+    #[error("superseded actum is not active at the revision parent: {0}")]
+    SupersedesInactive(ActId),
 }
 pub trait ActaStore: TraceView + ValidationView {
     fn append(&mut self, actum: Actum) -> Result<(), StoreError>;
@@ -44,6 +50,41 @@ impl MemoryStore {
     }
     pub fn acta(&self) -> impl Iterator<Item = &Actum> {
         self.acta.values()
+    }
+    fn validate_supersedes(&self, actum: &Actum) -> Result<(), StoreError> {
+        let Some(old_id) = &actum.supersedes else {
+            return Ok(());
+        };
+        let old = self
+            .acta
+            .get(old_id)
+            .ok_or_else(|| StoreError::MissingSupersedes(old_id.clone()))?;
+        if self.acta.values().any(|existing| {
+            existing.supersedes.as_ref() == Some(old_id)
+                && matches!(existing.execution, Execution::Success)
+        }) {
+            return Err(StoreError::AlreadySuperseded(old_id.clone()));
+        }
+        let (Some(old_block), Some(new_block)) = (old.block(), actum.block()) else {
+            return Err(StoreError::MissingSupersedes(old_id.clone()));
+        };
+        if old_block != new_block {
+            return Err(StoreError::SupersedesBlockMismatch {
+                old: old_block,
+                new: new_block,
+            });
+        }
+        let projection = project(self, &Projection::default(), &actum.parent)
+            .map_err(|_| StoreError::SupersedesInactive(old_id.clone()))?;
+        let active = projection.active.claims.contains_key(old_id)
+            || projection.active.assumptions.contains_key(old_id)
+            || projection.active.hypotheses.contains_key(old_id)
+            || projection.active.evidence.contains_key(old_id)
+            || projection.active.decisions.contains_key(old_id);
+        if !active {
+            return Err(StoreError::SupersedesInactive(old_id.clone()));
+        }
+        Ok(())
     }
 }
 impl TraceView for MemoryStore {
@@ -73,11 +114,7 @@ impl ActaStore for MemoryStore {
                 return Err(StoreError::MissingReference(reference.clone()));
             }
         }
-        if let Some(old) = &actum.supersedes {
-            if !self.acta.contains_key(old) {
-                return Err(StoreError::MissingSupersedes(old.clone()));
-            }
-        }
+        self.validate_supersedes(&actum)?;
         self.acta.insert(actum.id.clone(), actum);
         Ok(())
     }
@@ -140,11 +177,7 @@ impl ActaStore for JsonlStore {
                 return Err(StoreError::MissingReference(reference.clone()));
             }
         }
-        if let Some(old) = &actum.supersedes {
-            if self.memory.get(old).is_none() {
-                return Err(StoreError::MissingSupersedes(old.clone()));
-            }
-        }
+        self.memory.validate_supersedes(&actum)?;
         if self.memory.get(&actum.id).is_some() {
             return Err(StoreError::Duplicate(actum.id));
         }

@@ -6,7 +6,7 @@ use acta_boundary::{
 use acta_core::*;
 use acta_store::{ActaStore, Session};
 use async_trait::async_trait;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -25,6 +25,7 @@ pub enum PipelineNode {
         samples: usize,
         strategy: Strategy,
     },
+    SubPipeline(Vec<PipelineNode>),
 }
 
 #[derive(Clone, Debug)]
@@ -32,6 +33,60 @@ pub struct ExecutablePipeline {
     pub nodes: Vec<PipelineNode>,
     pub budget: super::Budget,
     pub max_retries: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct PipelineGraphNode {
+    pub id: String,
+    pub node: PipelineNode,
+    pub after: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PipelineGraph {
+    pub nodes: Vec<PipelineGraphNode>,
+}
+
+impl PipelineGraph {
+    pub fn linearize(&self) -> Result<Vec<PipelineNode>, super::EngineError> {
+        let ids = self
+            .nodes
+            .iter()
+            .map(|node| node.id.clone())
+            .collect::<BTreeSet<_>>();
+        if ids.len() != self.nodes.len() {
+            return Err(super::EngineError::InvalidPipelineGraph(
+                "duplicate node id".into(),
+            ));
+        }
+        if let Some(missing) = self
+            .nodes
+            .iter()
+            .flat_map(|node| node.after.iter())
+            .find(|id| !ids.contains(*id))
+        {
+            return Err(super::EngineError::InvalidPipelineGraph(format!(
+                "unknown dependency {missing}"
+            )));
+        }
+        let mut emitted = BTreeSet::new();
+        let mut output = Vec::with_capacity(self.nodes.len());
+        while output.len() < self.nodes.len() {
+            let next = self
+                .nodes
+                .iter()
+                .filter(|node| !emitted.contains(&node.id) && node.after.is_subset(&emitted))
+                .min_by(|left, right| left.id.cmp(&right.id));
+            let Some(next) = next else {
+                return Err(super::EngineError::InvalidPipelineGraph(
+                    "dependency cycle".into(),
+                ));
+            };
+            emitted.insert(next.id.clone());
+            output.push(next.node.clone());
+        }
+        Ok(output)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -46,12 +101,41 @@ struct SymbolicProjection {
 }
 
 impl ExecutablePipeline {
+    pub fn from_graph(
+        graph: &PipelineGraph,
+        budget: super::Budget,
+        max_retries: usize,
+    ) -> Result<Self, super::EngineError> {
+        let pipeline = Self {
+            nodes: graph.linearize()?,
+            budget,
+            max_retries,
+        };
+        pipeline.validate()?;
+        Ok(pipeline)
+    }
+
+    fn flattened_nodes(&self) -> Vec<PipelineNode> {
+        fn append(nodes: &[PipelineNode], out: &mut Vec<PipelineNode>) {
+            for node in nodes {
+                match node {
+                    PipelineNode::SubPipeline(inner) => append(inner, out),
+                    other => out.push(other.clone()),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        append(&self.nodes, &mut out);
+        out
+    }
+
     pub fn validate(&self) -> Result<(), super::EngineError> {
-        if self.nodes.is_empty() {
+        let nodes = self.flattened_nodes();
+        if nodes.is_empty() {
             return Err(super::EngineError::IllTyped(BlockType::Thought));
         }
         let mut p = SymbolicProjection::default();
-        for node in &self.nodes {
+        for node in &nodes {
             let block = match node {
                 PipelineNode::Block(block) => *block,
                 PipelineNode::FanOut { block, samples, .. } => {
@@ -60,6 +144,7 @@ impl ExecutablePipeline {
                     }
                     *block
                 }
+                PipelineNode::SubPipeline(_) => unreachable!("sub-pipelines are flattened"),
             };
             let legal = match block {
                 BlockType::Thought | BlockType::Assumption => true,
@@ -83,7 +168,8 @@ impl ExecutablePipeline {
                 BlockType::Test => p.pending_test = true,
                 BlockType::Evidence => {
                     p.evidence = true;
-                    p.pending_test = false;
+                    // The runtime outcome may be inconclusive, which preserves pending.
+                    p.pending_test = true;
                 }
                 BlockType::Decision => p.decision = true,
                 _ => {}
@@ -158,6 +244,7 @@ pub struct Scheduler<'a, S, P, C> {
     producer: Arc<P>,
     cache: &'a C,
     ranker: Arc<dyn RankValue>,
+    adaptive: Arc<dyn AdaptiveFanOut>,
     started: Instant,
     successful: u64,
     failed: u64,
@@ -177,6 +264,7 @@ where
             producer,
             cache,
             ranker: Arc::new(CanonicalRankValue),
+            adaptive: Arc::new(FixedFanOut),
             started: Instant::now(),
             successful: 0,
             failed: 0,
@@ -186,6 +274,11 @@ where
 
     pub fn with_ranker(mut self, ranker: Arc<dyn RankValue>) -> Self {
         self.ranker = ranker;
+        self
+    }
+
+    pub fn with_adaptive_fan_out(mut self, adaptive: Arc<dyn AdaptiveFanOut>) -> Self {
+        self.adaptive = adaptive;
         self
     }
 
@@ -327,6 +420,98 @@ where
         }
     }
 
+    async fn propose_commuting(
+        &mut self,
+        parent: ActId,
+        blocks: &[BlockType],
+        budget: &super::Budget,
+    ) -> Result<Actum, super::EngineError> {
+        let projection = acta_store::replay_checked(self.session, self.store, &parent)
+            .map_err(|error| super::EngineError::System(error.to_string()))?;
+        if self.successful + self.failed + blocks.len() as u64 > budget.max_acta {
+            return Err(super::EngineError::BudgetExhausted);
+        }
+        let mut tasks = Vec::with_capacity(blocks.len());
+        let mut misses = 0_u64;
+        for block in blocks.iter().copied() {
+            let producer = Arc::clone(&self.producer);
+            let context = render_active(&projection, block);
+            let prompt = encode(&context);
+            let input_hash = self.input_hash(block, &projection, None);
+            let cached = self.cache.get(&input_hash).await;
+            let is_miss = cached.is_none();
+            if is_miss {
+                misses += 1;
+            }
+            tasks.push((
+                block,
+                context,
+                input_hash,
+                is_miss,
+                tokio::spawn(async move {
+                    match cached {
+                        Some(raw) => Ok(raw),
+                        None => producer.propose_str(&prompt, None).await,
+                    }
+                }),
+            ));
+        }
+        if budget.cost_ceiling_micros > 0 && self.cost_micros + misses > budget.cost_ceiling_micros
+        {
+            return Err(super::EngineError::BudgetExhausted);
+        }
+        self.cost_micros += misses;
+        let mut cursor = parent.clone();
+        let mut last = None;
+        for (block, context, input_hash, is_miss, task) in tasks {
+            let raw = task
+                .await
+                .map_err(|error| super::EngineError::System(error.to_string()))??;
+            let decoded = parse_raw(&raw)
+                .map_err(|error| Reject {
+                    rule: "parse.json".into(),
+                    field: "$".into(),
+                    detail: error.to_string(),
+                })
+                .and_then(|value| decode_value(value, block))
+                .and_then(|artifact| {
+                    validate(&artifact, block, &context, &projection, self.store, &parent)
+                        .map(|_| artifact)
+                });
+            let artifact = match decoded {
+                Ok(artifact) => artifact,
+                Err(reject) => {
+                    let failed = Actum::failure(
+                        parent.clone(),
+                        input_hash,
+                        reject.clone(),
+                        self.metadata(Some(raw), 0, u64::from(is_miss), 0),
+                        now_ms(),
+                    );
+                    self.store.append(failed)?;
+                    self.failed += 1;
+                    return Err(super::EngineError::Reject(reject));
+                }
+            };
+            if is_miss {
+                self.cache.put(input_hash.clone(), raw).await;
+            }
+            let actum = Actum::success(
+                cursor,
+                input_hash,
+                artifact,
+                None,
+                self.metadata(None, 0, u64::from(is_miss), 0),
+                now_ms(),
+            );
+            self.store.append(actum.clone())?;
+            self.successful += 1;
+            cursor = actum.id.clone();
+            last = Some(actum);
+        }
+        last.ok_or_else(|| super::EngineError::System("empty commuting segment".into()))
+    }
+
     async fn fan_out(
         &mut self,
         parent: ActId,
@@ -366,7 +551,6 @@ where
             let raw = task
                 .await
                 .map_err(|error| super::EngineError::System(error.to_string()))??;
-            self.gate(budget)?;
             let call_latency = fanout_started.elapsed().as_millis() as u64;
             let input_hash = self.input_hash(block, &projection, Some(sample_index));
             let decoded = parse_raw(&raw)
@@ -423,6 +607,38 @@ where
                         super::EngineError::System("successful retry had no artifact".into())
                     })?;
                     siblings.push((retry.id, artifact));
+                }
+            }
+        }
+        if strategy == Strategy::Vote {
+            loop {
+                let provisional = aggregate_vote(&siblings)?;
+                let Artifact::Aggregate(value) = &provisional else {
+                    unreachable!()
+                };
+                let analysis = analyze_vote(value);
+                let additional = self.adaptive.additional_samples(&analysis, siblings.len());
+                if additional == 0 {
+                    break;
+                }
+                let first_index = siblings.len();
+                for sample_index in first_index..first_index + additional {
+                    let draw = self
+                        .propose_one(
+                            parent.clone(),
+                            block,
+                            Some(sample_index),
+                            0,
+                            max_retries,
+                            budget,
+                        )
+                        .await?;
+                    let artifact = draw.artifact.ok_or_else(|| {
+                        super::EngineError::System(
+                            "successful adaptive draw had no artifact".into(),
+                        )
+                    })?;
+                    siblings.push((draw.id, artifact));
                 }
             }
         }
@@ -596,7 +812,7 @@ where
     }
 
     pub async fn run(
-        mut self,
+        &mut self,
         branch: impl Into<String>,
         pipeline: &ExecutablePipeline,
     ) -> Result<RunReport, super::EngineError> {
@@ -632,6 +848,7 @@ where
         let initial_failed = self.failed;
         let initial_cost = self.cost_micros;
         let branch = branch.into();
+        let nodes = pipeline.flattened_nodes();
         let mut cursor = self
             .session
             .branches
@@ -644,39 +861,61 @@ where
             let projection = acta_store::replay_checked(self.session, self.store, &cursor)
                 .map_err(|error| super::EngineError::System(error.to_string()))?;
             let node_index = projection.control.pipeline_position;
-            let Some(node) = pipeline.nodes.get(node_index) else {
+            let Some(node) = nodes.get(node_index) else {
                 break;
             };
             self.gate(&pipeline.budget)?;
-            let actum = match node {
-                PipelineNode::Block(block) => {
-                    self.propose_one(
-                        cursor.clone(),
-                        *block,
-                        None,
-                        0,
-                        pipeline.max_retries,
-                        &pipeline.budget,
-                    )
+            let commuting = nodes[node_index..]
+                .iter()
+                .map_while(|candidate| match candidate {
+                    PipelineNode::Block(BlockType::Thought) => Some(BlockType::Thought),
+                    PipelineNode::Block(BlockType::Assumption) => Some(BlockType::Assumption),
+                    PipelineNode::Block(BlockType::Hypothesis)
+                        if projection
+                            .material
+                            .values()
+                            .any(|a| matches!(a, Artifact::Thought(_))) =>
+                    {
+                        Some(BlockType::Hypothesis)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let actum = if commuting.len() > 1 {
+                self.propose_commuting(cursor.clone(), &commuting, &pipeline.budget)
                     .await?
-                }
-                PipelineNode::FanOut {
-                    block,
-                    samples,
-                    strategy,
-                } => {
-                    let (aggregate, analysis) = self
-                        .fan_out(
+            } else {
+                match node {
+                    PipelineNode::Block(block) => {
+                        self.propose_one(
                             cursor.clone(),
-                            (*block, *samples, strategy.clone()),
+                            *block,
+                            None,
+                            0,
                             pipeline.max_retries,
                             &pipeline.budget,
                         )
-                        .await?;
-                    if let Some(analysis) = analysis {
-                        analyses.push(analysis);
+                        .await?
                     }
-                    aggregate
+                    PipelineNode::FanOut {
+                        block,
+                        samples,
+                        strategy,
+                    } => {
+                        let (aggregate, analysis) = self
+                            .fan_out(
+                                cursor.clone(),
+                                (*block, *samples, strategy.clone()),
+                                pipeline.max_retries,
+                                &pipeline.budget,
+                            )
+                            .await?;
+                        if let Some(analysis) = analysis {
+                            analyses.push(analysis);
+                        }
+                        aggregate
+                    }
+                    PipelineNode::SubPipeline(_) => unreachable!("sub-pipelines are flattened"),
                 }
             };
             acta_store::advance_branch(self.session, &branch, &actum);
@@ -722,5 +961,39 @@ where
             halted,
             vote_analyses: analyses,
         })
+    }
+
+    pub async fn run_frontier<F>(
+        &mut self,
+        branch_prefix: &str,
+        width: usize,
+        pipeline: &ExecutablePipeline,
+        score: F,
+    ) -> Result<Vec<RunReport>, super::EngineError>
+    where
+        F: Fn(&Projection) -> i64,
+    {
+        if width == 0 {
+            return Ok(Vec::new());
+        }
+        let mut candidates = self
+            .session
+            .frontier
+            .iter()
+            .map(|id| {
+                let projection = acta_store::replay_checked(self.session, self.store, id)
+                    .map_err(|error| super::EngineError::System(error.to_string()))?;
+                Ok((score(&projection), id.clone()))
+            })
+            .collect::<Result<Vec<_>, super::EngineError>>()?;
+        candidates.sort_by(|left, right| right.cmp(left));
+        candidates.truncate(width);
+        let mut reports = Vec::with_capacity(candidates.len());
+        for (index, (_, tip)) in candidates.into_iter().enumerate() {
+            let branch = format!("{branch_prefix}-{index}");
+            self.session.branch(&branch, tip);
+            reports.push(self.run(branch, pipeline).await?);
+        }
+        Ok(reports)
     }
 }

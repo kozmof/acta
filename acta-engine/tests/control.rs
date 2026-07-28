@@ -40,3 +40,47 @@ fn symbolic_type_check_enforces_claim_and_hypothesis_inputs() {
         );
     }
 }
+
+#[test]
+fn pipeline_graph_topologically_orders_dependencies_and_rejects_cycles() {
+    use acta_engine::{PipelineGraph, PipelineGraphNode};
+    use std::collections::BTreeSet;
+    let graph = PipelineGraph {
+        nodes: vec![
+            PipelineGraphNode {
+                id: "decision".into(),
+                node: PipelineNode::Block(BlockType::Decision),
+                after: BTreeSet::from(["thought".into()]),
+            },
+            PipelineGraphNode {
+                id: "thought".into(),
+                node: PipelineNode::Block(BlockType::Thought),
+                after: BTreeSet::new(),
+            },
+        ],
+    };
+    let ordered = graph.linearize().unwrap();
+    assert!(matches!(
+        ordered[0],
+        PipelineNode::Block(BlockType::Thought)
+    ));
+
+    let cyclic = PipelineGraph {
+        nodes: vec![
+            PipelineGraphNode {
+                id: "a".into(),
+                node: PipelineNode::Block(BlockType::Thought),
+                after: BTreeSet::from(["b".into()]),
+            },
+            PipelineGraphNode {
+                id: "b".into(),
+                node: PipelineNode::Block(BlockType::Thought),
+                after: BTreeSet::from(["a".into()]),
+            },
+        ],
+    };
+    assert!(matches!(
+        cyclic.linearize(),
+        Err(EngineError::InvalidPipelineGraph(_))
+    ));
+}

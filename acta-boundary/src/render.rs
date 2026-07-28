@@ -7,6 +7,10 @@ pub const SERIALIZE_TEMPLATE_VERSION: &str = "artifact-wire-json-v2";
 pub const PARSE_VERSION: &str = "serde-json-v2";
 pub const VALIDATE_VERSION: &str = "spec-v3.0-v2";
 
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("unsupported render policy version: {0}")]
+pub struct UnsupportedRenderPolicy(pub String);
+
 fn legal_target(projection: &Projection, block: BlockType, id: &acta_core::ActId) -> bool {
     match block {
         BlockType::Critique => projection.contains_active(id),
@@ -75,5 +79,17 @@ pub fn render_active(projection: &Projection, block: BlockType) -> Context {
         },
         material,
         obligations: obligations(block),
+    }
+}
+
+/// Reconstruct a historical context using the policy recorded on an actum.
+pub fn render_active_versioned(
+    projection: &Projection,
+    block: BlockType,
+    version: &str,
+) -> Result<Context, UnsupportedRenderPolicy> {
+    match version {
+        RENDER_POLICY_VERSION => Ok(render_active(projection, block)),
+        other => Err(UnsupportedRenderPolicy(other.to_owned())),
     }
 }
