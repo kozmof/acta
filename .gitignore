@@ -1,3 +1,6 @@
 .devcontainer/
+
+.npm-cache/
+
 acta-implementation-plan.md
 acta-spec-v3.0.md
