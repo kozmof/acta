@@ -909,6 +909,21 @@ where
             .unwrap_or_else(ActId::root);
         let mut halted = false;
         let mut analyses = Vec::new();
+        let mut goto_iterations = self
+            .store
+            .ids()
+            .iter()
+            .filter_map(|id| self.store.get(id))
+            .filter(|actum| {
+                matches!(
+                    actum.artifact.as_ref().map(Artifact::delegated),
+                    Some(Artifact::Decision(Decision {
+                        route: Route::GoTo(_),
+                        ..
+                    }))
+                )
+            })
+            .count() as u64;
         loop {
             let projection = acta_store::replay_checked(self.session, self.store, &cursor)
                 .map_err(|error| super::EngineError::System(error.to_string()))?;
@@ -989,15 +1004,8 @@ where
                         break;
                     }
                     Route::GoTo(target) => {
-                        let routed = acta_store::replay_checked(self.session, self.store, &cursor)
-                            .map_err(|error| super::EngineError::System(error.to_string()))?;
-                        let goto_count = routed
-                            .control
-                            .iteration_counters
-                            .get("goto")
-                            .copied()
-                            .unwrap_or(0);
-                        if goto_count > pipeline.budget.goto_iterations {
+                        goto_iterations += 1;
+                        if goto_iterations > pipeline.budget.goto_iterations {
                             return Err(super::EngineError::BudgetExhausted);
                         }
                         cursor = target.clone();

@@ -69,7 +69,10 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
             p.completable = true;
         }
     }
-    p.material.insert(id.clone(), artifact.clone());
+    // Aggregates are recorded separately, while their delegated result is the
+    // material downstream blocks consume. A vote over Decisions must remain
+    // renderable as a Decision for Output.
+    p.material.insert(id.clone(), artifact.delegated().clone());
     p.control.pipeline_position += 1;
     if let Some(remaining) = p.control.budget_remaining.as_mut() {
         *remaining = remaining.saturating_sub(1);

@@ -115,6 +115,14 @@ fn aggregate_delegates_and_advances_once() {
     assert_eq!(p.control.pipeline_position, 1);
     assert_eq!(p.control.route, Some(Route::Halt));
     assert!(p.aggregations.contains_key(&id("aggregate")));
+    assert!(matches!(
+        p.material.get(&id("aggregate")),
+        Some(Artifact::Decision(_))
+    ));
+    assert!(matches!(
+        p.active.decisions.get(&id("aggregate")),
+        Some(Artifact::Decision(_))
+    ));
 }
 
 #[test]

@@ -1,6 +1,5 @@
 use acta_core::*;
 use acta_store::*;
-use std::fs;
 
 fn claim(parent: ActId, statement: &str) -> Actum {
     Actum::success(
@@ -18,8 +17,8 @@ fn claim(parent: ActId, statement: &str) -> Actum {
 
 #[test]
 fn jsonl_round_trip_refolds_identically() {
-    let path = std::env::temp_dir().join(format!("acta-{}.jsonl", std::process::id()));
-    let _ = fs::remove_file(&path);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("trace.jsonl");
     let tip;
     {
         let mut store = JsonlStore::open(&path).unwrap();
@@ -30,7 +29,6 @@ fn jsonl_round_trip_refolds_identically() {
     let loaded = JsonlStore::open(&path).unwrap();
     let p = project(&loaded, &Projection::new("goal"), &tip).unwrap();
     assert_eq!(p.active.claims.len(), 1);
-    fs::remove_file(path).unwrap();
 }
 
 #[test]
