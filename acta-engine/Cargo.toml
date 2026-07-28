@@ -3,8 +3,6 @@ name = "acta-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-[lib]
-path = "src/root.rs"
 [dependencies]
 acta-core = { path = "../acta-core" }
 acta-store = { path = "../acta-store" }

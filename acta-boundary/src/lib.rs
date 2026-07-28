@@ -115,26 +115,32 @@ impl Propose for MockProducer {
             .ok_or(ProduceError::Exhausted)
     }
 }
-pub fn aggregate_vote(siblings: Vec<(ActId, Artifact)>) -> Result<Artifact, ProduceError> {
+pub fn aggregate_vote(siblings: &[(ActId, Artifact)]) -> Result<Artifact, ProduceError> {
     if siblings.is_empty() {
         return Err(ProduceError::Other("empty vote".into()));
     }
     let mut distribution = BTreeMap::new();
-    let mut groups: BTreeMap<String, (usize, Artifact)> = BTreeMap::new();
-    for (id, a) in &siblings {
+    let mut groups: BTreeMap<String, (usize, &Artifact)> = BTreeMap::new();
+    for (id, a) in siblings {
         let class = match a {
             Artifact::Decision(d) => d.choice.clone(),
             _ => canonical_hash(a),
         };
         distribution.insert(id.clone(), class.clone());
-        let e = groups.entry(class).or_insert((0, a.clone()));
+        let e = groups.entry(class).or_insert((0, a));
         e.0 += 1;
     }
-    let result = groups.into_iter().max_by_key(|(_, x)| x.0).unwrap().1 .1;
+    let result = groups
+        .into_iter()
+        .max_by_key(|(_, x)| x.0)
+        .unwrap()
+        .1
+         .1
+        .clone();
     Ok(Artifact::Aggregate(Aggregate {
         strategy: Strategy::Vote,
         result: Box::new(result),
-        siblings: siblings.into_iter().map(|x| x.0).collect(),
+        siblings: siblings.iter().map(|x| x.0.clone()).collect(),
         distribution,
     }))
 }

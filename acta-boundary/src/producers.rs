@@ -52,7 +52,7 @@ pub fn aggregate_rank(siblings: Vec<(ActId, Artifact, i64)>) -> Result<Artifact,
     }))
 }
 
-pub fn aggregate_union(siblings: Vec<(ActId, Artifact)>) -> Result<Artifact, ProduceError> {
+pub fn aggregate_union(siblings: &[(ActId, Artifact)]) -> Result<Artifact, ProduceError> {
     let first = siblings
         .first()
         .map(|x| x.1.clone())
@@ -80,7 +80,7 @@ pub fn aggregate_union(siblings: Vec<(ActId, Artifact)>) -> Result<Artifact, Pro
     Ok(Artifact::Aggregate(Aggregate {
         strategy: Strategy::Union,
         result: Box::new(first),
-        siblings: siblings.into_iter().map(|x| x.0).collect(),
+        siblings: siblings.iter().map(|x| x.0.clone()).collect(),
         distribution,
     }))
 }

@@ -50,7 +50,7 @@ fn structural_ablation_is_branch_local() {
     store.append(base.clone()).unwrap();
     let left = claim(base.id.clone(), "left");
     let right = Actum::success(
-        base.id.clone(),
+        base.id,
         "right".into(),
         Artifact::Hypothesis(Hypothesis {
             explanation: "right".into(),

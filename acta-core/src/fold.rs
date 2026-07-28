@@ -2,7 +2,7 @@ use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub trait TraceView {
-    fn get(&self, id: &ActId) -> Option<Actum>;
+    fn get(&self, id: &ActId) -> Option<&Actum>;
 }
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum FoldError {
@@ -11,7 +11,10 @@ pub enum FoldError {
     #[error("cycle in parent path at {0}")]
     Cycle(ActId),
 }
-pub fn parent_path<V: TraceView>(view: &V, tip: &ActId) -> Result<Vec<Actum>, FoldError> {
+pub fn parent_path<'a, V: TraceView>(
+    view: &'a V,
+    tip: &ActId,
+) -> Result<Vec<&'a Actum>, FoldError> {
     if tip == &ActId::root() {
         return Ok(vec![]);
     }

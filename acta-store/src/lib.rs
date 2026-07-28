@@ -47,8 +47,8 @@ impl MemoryStore {
     }
 }
 impl TraceView for MemoryStore {
-    fn get(&self, id: &ActId) -> Option<Actum> {
-        self.acta.get(id).cloned()
+    fn get(&self, id: &ActId) -> Option<&Actum> {
+        self.acta.get(id)
     }
 }
 impl ValidationView for MemoryStore {
@@ -120,7 +120,7 @@ impl JsonlStore {
     }
 }
 impl TraceView for JsonlStore {
-    fn get(&self, id: &ActId) -> Option<Actum> {
+    fn get(&self, id: &ActId) -> Option<&Actum> {
         self.memory.get(id)
     }
 }

@@ -28,7 +28,7 @@ fn branches_refold_without_leaking() {
         1,
     );
     let right = Actum::success(
-        base.id.clone(),
+        base.id,
         "right".into(),
         Artifact::Hypothesis(Hypothesis {
             explanation: "right".into(),

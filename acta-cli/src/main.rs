@@ -48,10 +48,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "pivotality" => {
             let id = ActId(a.get(3).cloned().unwrap_or_else(|| usage()));
             let x = s.get(&id).ok_or("unknown id")?;
-            let Some(Artifact::Aggregate(v)) = x.artifact else {
+            let Some(Artifact::Aggregate(v)) = &x.artifact else {
                 return Err("not aggregate".into());
             };
-            println!("{}", serde_json::to_string_pretty(&vote_pivotality(&v))?)
+            println!("{}", serde_json::to_string_pretty(&vote_pivotality(v))?)
         }
         _ => usage(),
     }

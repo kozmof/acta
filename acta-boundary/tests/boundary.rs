@@ -64,5 +64,5 @@ fn deterministic_union_rejects_non_commuting_artifacts() {
         resolves: vec![],
         route: Route::Continue,
     });
-    assert!(aggregate_union(vec![(ActId("d".into()), decision)]).is_err());
+    assert!(aggregate_union(&[(ActId("d".into()), decision)]).is_err());
 }

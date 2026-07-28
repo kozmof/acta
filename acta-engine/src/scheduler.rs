@@ -370,8 +370,8 @@ where
             }
         }
         let aggregate = match &strategy {
-            Strategy::Vote => aggregate_vote(siblings.clone())?,
-            Strategy::Union => aggregate_union(siblings.clone())?,
+            Strategy::Vote => aggregate_vote(&siblings)?,
+            Strategy::Union => aggregate_union(&siblings)?,
             Strategy::Rank => {
                 return Err(super::EngineError::System(
                     "rank fan-out requires an explicit value function".into(),
@@ -383,7 +383,7 @@ where
                 ))
             }
         };
-        let mut aggregate_context = context.clone();
+        let mut aggregate_context = context;
         aggregate_context.move_.block = BlockType::Aggregate;
         aggregate_context.move_.instruction = "Join sibling artifacts.".into();
         aggregate_context.obligations = acta_boundary::obligations(BlockType::Aggregate);
@@ -410,7 +410,7 @@ where
         let input_hash = canonical_hash(&(
             BlockType::Aggregate,
             &projection,
-            strategy.clone(),
+            &strategy,
             siblings.iter().map(|x| &x.0).collect::<Vec<_>>(),
         ));
         let aggregate_actum = Actum::success(
