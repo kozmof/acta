@@ -26,3 +26,17 @@ fn symbolic_type_check_rejects_before_execution() {
         Err(EngineError::IllTyped(BlockType::Evidence))
     ));
 }
+
+#[test]
+fn symbolic_type_check_enforces_claim_and_hypothesis_inputs() {
+    for block in [BlockType::Claim, BlockType::Hypothesis] {
+        let pipeline = ExecutablePipeline {
+            nodes: vec![PipelineNode::Block(block)],
+            budget: Budget::bounded(1, 0, Duration::from_secs(1)).unwrap(),
+            max_retries: 0,
+        };
+        assert!(
+            matches!(pipeline.validate(), Err(EngineError::IllTyped(actual)) if actual == block)
+        );
+    }
+}

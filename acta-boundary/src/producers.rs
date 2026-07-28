@@ -73,16 +73,56 @@ pub fn aggregate_union(siblings: &[(ActId, Artifact)]) -> Result<Artifact, Produ
             "union requires homogeneous siblings".into(),
         ));
     }
+    let result = siblings
+        .iter()
+        .skip(1)
+        .try_fold(first, |left, (_, right)| union_pair(left, right))?;
     let distribution = siblings
         .iter()
         .map(|(id, artifact)| (id.clone(), canonical_hash(artifact)))
         .collect();
     Ok(Artifact::Aggregate(Aggregate {
         strategy: Strategy::Union,
-        result: Box::new(first),
+        result: Box::new(result),
         siblings: siblings.iter().map(|x| x.0.clone()).collect(),
         distribution,
     }))
+}
+
+fn joined(left: String, right: &str) -> String {
+    if left == right {
+        left
+    } else {
+        format!("{left}\n{right}")
+    }
+}
+
+fn union_pair(left: Artifact, right: &Artifact) -> Result<Artifact, ProduceError> {
+    let incompatible = || ProduceError::Other("artifacts have no lawful union".into());
+    match (left, right) {
+        (Artifact::Thought(mut a), Artifact::Thought(b)) => {
+            a.text = joined(a.text, &b.text);
+            Ok(Artifact::Thought(a))
+        }
+        (Artifact::Hypothesis(mut a), Artifact::Hypothesis(b)) => {
+            a.explanation = joined(a.explanation, &b.explanation);
+            a.predicts = joined(a.predicts, &b.predicts);
+            Ok(Artifact::Hypothesis(a))
+        }
+        (Artifact::Assumption(mut a), Artifact::Assumption(b)) => {
+            a.premise = joined(a.premise, &b.premise);
+            a.scope = joined(a.scope, &b.scope);
+            Ok(Artifact::Assumption(a))
+        }
+        (Artifact::Evidence(mut a), Artifact::Evidence(b))
+            if a.test == b.test && a.outcome == b.outcome =>
+        {
+            a.observation = joined(a.observation, &b.observation);
+            a.source = joined(a.source, &b.source);
+            Ok(Artifact::Evidence(a))
+        }
+        _ => Err(incompatible()),
+    }
 }
 
 pub struct DeterministicProducer {

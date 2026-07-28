@@ -48,7 +48,14 @@ async fn rejection_is_recorded_then_bounded_retry_succeeds() {
         .unwrap();
     assert_eq!(failed.metadata.retry_count, 0);
     assert_eq!(succeeded.metadata.retry_count, 1);
-    assert!(store.acta().all(|actum| actum.timestamp_ms == 0));
+    assert!(store.acta().all(|actum| actum.timestamp_ms > 0));
+    assert_eq!(
+        store
+            .acta()
+            .map(|actum| actum.metadata.cost_micros)
+            .sum::<u64>(),
+        2
+    );
 }
 
 struct PartialFanOutFailure {
@@ -63,6 +70,10 @@ impl Propose for PartialFanOutFailure {
         sample: Option<usize>,
     ) -> Result<String, ProduceError> {
         match context.move_.block {
+            BlockType::Thought => serde_json::to_string(&Artifact::Thought(Thought {
+                text: "setup".into(),
+            }))
+            .map_err(|error| ProduceError::Other(error.to_string())),
             BlockType::Claim => serde_json::to_string(&Artifact::Claim(Claim {
                 statement: "claim".into(),
                 refuted_by: "counter".into(),
@@ -98,6 +109,7 @@ async fn failed_fan_out_does_not_advance_branch_to_retry_sibling() {
     let cache = InMemoryProposeCache::default();
     let pipeline = ExecutablePipeline {
         nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Claim),
             PipelineNode::FanOut {
                 block: BlockType::Decision,

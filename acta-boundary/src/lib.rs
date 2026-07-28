@@ -132,7 +132,7 @@ pub fn aggregate_vote(siblings: &[(ActId, Artifact)]) -> Result<Artifact, Produc
     }
     let result = groups
         .into_iter()
-        .max_by_key(|(_, x)| x.0)
+        .max_by(|a, b| a.1 .0.cmp(&b.1 .0).then_with(|| b.0.cmp(&a.0)))
         .map(|(_, (_, artifact))| artifact.clone())
         .ok_or_else(|| ProduceError::Other("empty vote".into()))?;
     Ok(Artifact::Aggregate(Aggregate {

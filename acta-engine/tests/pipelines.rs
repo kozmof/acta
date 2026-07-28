@@ -12,6 +12,7 @@ use std::time::Duration;
 struct ContextProducer {
     calls: AtomicUsize,
     evidence_outcome: Outcome,
+    evidence_calls: AtomicUsize,
 }
 impl ContextProducer {
     fn target(context: &Context, accepted: &[BlockType]) -> Result<ActId, ProduceError> {
@@ -66,7 +67,13 @@ impl ContextProducer {
                 test: Self::target(context, &[BlockType::Test])?,
                 observation: "signal".into(),
                 source: "fixture".into(),
-                outcome: self.evidence_outcome.clone(),
+                outcome: if self.evidence_outcome == Outcome::Fail
+                    && self.evidence_calls.fetch_add(1, Ordering::SeqCst) > 0
+                {
+                    Outcome::Pass
+                } else {
+                    self.evidence_outcome.clone()
+                },
             }),
             BlockType::Decision => {
                 let resolves = context
@@ -105,7 +112,24 @@ impl ContextProducer {
                     .collect(),
             }),
             BlockType::Aggregate => {
-                return Err(ProduceError::Other("engine aggregate only".into()))
+                let siblings: Vec<_> = context
+                    .material
+                    .iter()
+                    .filter(|item| item.role == ExhibitRole::TargetCandidate)
+                    .map(|item| item.id.clone())
+                    .collect();
+                Artifact::Aggregate(Aggregate {
+                    strategy: Strategy::Synthesize,
+                    result: Box::new(Artifact::Thought(Thought {
+                        text: "synthesis".into(),
+                    })),
+                    distribution: siblings
+                        .iter()
+                        .cloned()
+                        .map(|id| (id, "included".into()))
+                        .collect(),
+                    siblings,
+                })
             }
         };
         Ok(artifact)
@@ -131,6 +155,7 @@ async fn run(nodes: Vec<PipelineNode>, outcome: Outcome) -> (RunReport, Session,
     let producer = Arc::new(ContextProducer {
         calls: AtomicUsize::new(0),
         evidence_outcome: outcome,
+        evidence_calls: AtomicUsize::new(0),
     });
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
@@ -189,19 +214,21 @@ async fn all_four_spec_pipelines_complete() {
 #[tokio::test]
 async fn failed_evidence_forces_backtrack_but_remains_recorded() {
     let nodes = vec![
+        PipelineNode::Block(BlockType::Thought),
         PipelineNode::Block(BlockType::Hypothesis),
         PipelineNode::Block(BlockType::Test),
         PipelineNode::Block(BlockType::Evidence),
         PipelineNode::Block(BlockType::Decision),
     ];
     let (report, _, store) = run(nodes, Outcome::Fail).await;
-    assert_eq!(report.successful_acta, 4);
-    assert_eq!(store.acta().count(), 4);
+    assert_eq!(report.successful_acta, 7);
+    assert_eq!(store.acta().count(), 7);
 }
 
 #[tokio::test]
 async fn five_way_vote_reports_agreement_and_pivotality() {
     let nodes = vec![
+        PipelineNode::Block(BlockType::Thought),
         PipelineNode::Block(BlockType::Claim),
         PipelineNode::FanOut {
             block: BlockType::Decision,
@@ -223,6 +250,7 @@ async fn ill_typed_pipeline_spends_no_proposals() {
     let producer = Arc::new(ContextProducer {
         calls: AtomicUsize::new(0),
         evidence_outcome: Outcome::Pass,
+        evidence_calls: AtomicUsize::new(0),
     });
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
@@ -240,4 +268,26 @@ async fn ill_typed_pipeline_spends_no_proposals() {
         Err(EngineError::IllTyped(BlockType::Evidence))
     ));
     assert_eq!(producer.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn rank_and_synthesize_fan_out_are_executable() {
+    for strategy in [Strategy::Rank, Strategy::Synthesize] {
+        let nodes = vec![PipelineNode::FanOut {
+            block: BlockType::Thought,
+            samples: 3,
+            strategy: strategy.clone(),
+        }];
+        let (report, _, store) = run(nodes, Outcome::Pass).await;
+        assert_eq!(report.successful_acta, 4);
+        let aggregate = store
+            .acta()
+            .find_map(|actum| match actum.artifact.as_ref() {
+                Some(Artifact::Aggregate(value)) => Some(value),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(aggregate.strategy, strategy);
+        assert_eq!(aggregate.siblings.len(), 3);
+    }
 }

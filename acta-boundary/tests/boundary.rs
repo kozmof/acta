@@ -66,3 +66,31 @@ fn deterministic_union_rejects_non_commuting_artifacts() {
     });
     assert!(aggregate_union(&[(ActId("d".into()), decision)]).is_err());
 }
+
+#[test]
+fn deterministic_union_combines_all_evidence_content() {
+    let test = ActId("test".into());
+    let evidence = |observation: &str, source: &str| {
+        Artifact::Evidence(Evidence {
+            test: test.clone(),
+            observation: observation.into(),
+            source: source.into(),
+            outcome: Outcome::Pass,
+        })
+    };
+    let aggregate = aggregate_union(&[
+        (ActId("a".into()), evidence("one", "source-a")),
+        (ActId("b".into()), evidence("two", "source-b")),
+    ])
+    .unwrap();
+    let Artifact::Aggregate(value) = aggregate else {
+        panic!("aggregate")
+    };
+    let Artifact::Evidence(result) = *value.result else {
+        panic!("evidence")
+    };
+    assert!(result.observation.contains("one"));
+    assert!(result.observation.contains("two"));
+    assert!(result.source.contains("source-a"));
+    assert!(result.source.contains("source-b"));
+}

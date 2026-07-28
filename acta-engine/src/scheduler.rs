@@ -1,13 +1,21 @@
 use acta_boundary::{
-    aggregate_union, aggregate_vote, encode, parse_raw, render_active, StringPropose,
-    PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION, VALIDATE_VERSION,
+    aggregate_rank, aggregate_union, aggregate_vote, encode, parse_raw, render_active,
+    StringPropose, PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION,
+    VALIDATE_VERSION,
 };
 use acta_core::*;
 use acta_store::{ActaStore, Session};
 use async_trait::async_trait;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
 
 #[derive(Clone, Debug)]
 pub enum PipelineNode {
@@ -28,11 +36,13 @@ pub struct ExecutablePipeline {
 
 #[derive(Clone, Debug, Default)]
 struct SymbolicProjection {
+    thought: bool,
     claim: bool,
     hypothesis: bool,
     assumption: bool,
     pending_test: bool,
     decision: bool,
+    evidence: bool,
 }
 
 impl ExecutablePipeline {
@@ -52,10 +62,9 @@ impl ExecutablePipeline {
                 }
             };
             let legal = match block {
-                BlockType::Thought
-                | BlockType::Hypothesis
-                | BlockType::Claim
-                | BlockType::Assumption => true,
+                BlockType::Thought | BlockType::Assumption => true,
+                BlockType::Hypothesis => p.thought,
+                BlockType::Claim => p.thought || p.evidence,
                 BlockType::Critique => p.claim || p.hypothesis || p.assumption,
                 BlockType::CounterExample | BlockType::Test => p.claim || p.hypothesis,
                 BlockType::Evidence => p.pending_test,
@@ -67,10 +76,15 @@ impl ExecutablePipeline {
                 return Err(super::EngineError::IllTyped(block));
             }
             match block {
+                BlockType::Thought => p.thought = true,
                 BlockType::Hypothesis => p.hypothesis = true,
                 BlockType::Claim => p.claim = true,
                 BlockType::Assumption => p.assumption = true,
                 BlockType::Test => p.pending_test = true,
+                BlockType::Evidence => {
+                    p.evidence = true;
+                    p.pending_test = false;
+                }
                 BlockType::Decision => p.decision = true,
                 _ => {}
             }
@@ -120,6 +134,17 @@ pub trait AdaptiveFanOut: Send + Sync {
     fn additional_samples(&self, analysis: &VoteAnalysis, current: usize) -> usize;
 }
 
+pub trait RankValue: Send + Sync {
+    fn score(&self, artifact: &Artifact) -> i64;
+}
+
+pub struct CanonicalRankValue;
+impl RankValue for CanonicalRankValue {
+    fn score(&self, artifact: &Artifact) -> i64 {
+        canonical_json(artifact).len() as i64
+    }
+}
+
 pub struct FixedFanOut;
 impl AdaptiveFanOut for FixedFanOut {
     fn additional_samples(&self, _: &VoteAnalysis, _: usize) -> usize {
@@ -132,11 +157,11 @@ pub struct Scheduler<'a, S, P, C> {
     session: &'a mut Session,
     producer: Arc<P>,
     cache: &'a C,
+    ranker: Arc<dyn RankValue>,
     started: Instant,
     successful: u64,
     failed: u64,
     cost_micros: u64,
-    goto_count: u64,
 }
 
 impl<'a, S, P, C> Scheduler<'a, S, P, C>
@@ -151,12 +176,17 @@ where
             session,
             producer,
             cache,
+            ranker: Arc::new(CanonicalRankValue),
             started: Instant::now(),
             successful: 0,
             failed: 0,
             cost_micros: 0,
-            goto_count: 0,
         }
+    }
+
+    pub fn with_ranker(mut self, ranker: Arc<dyn RankValue>) -> Self {
+        self.ranker = ranker;
+        self
     }
 
     fn gate(&self, budget: &super::Budget) -> Result<(), super::EngineError> {
@@ -190,7 +220,13 @@ where
         ))
     }
 
-    fn metadata(&self, raw_rejected: Option<String>, retry_count: u64) -> Metadata {
+    fn metadata(
+        &self,
+        raw_rejected: Option<String>,
+        retry_count: u64,
+        cost_micros: u64,
+        latency_ms: u64,
+    ) -> Metadata {
         Metadata {
             producer: self.producer.producer_kind(),
             model: Some(self.producer.producer_identity()),
@@ -204,6 +240,8 @@ where
             },
             raw_rejected,
             retry_count,
+            cost_micros,
+            latency_ms,
             ..Metadata::default()
         }
     }
@@ -226,17 +264,22 @@ where
             let context = render_active(&projection, block);
             let prompt = encode(&context);
             let input_hash = self.input_hash(block, &projection, sample_index);
+            let call_started = Instant::now();
+            let mut call_cost = 0;
             let raw = if sample_index.is_none() {
                 if let Some(hit) = self.cache.get(&input_hash).await {
                     hit
                 } else {
                     self.cost_micros += 1;
+                    call_cost = 1;
                     self.producer.propose_str(&prompt, sample_index).await?
                 }
             } else {
                 self.cost_micros += 1;
+                call_cost = 1;
                 self.producer.propose_str(&prompt, sample_index).await?
             };
+            let call_latency = call_started.elapsed().as_millis() as u64;
             let decoded = parse_raw(&raw)
                 .map_err(|error| Reject {
                     rule: "parse.json".into(),
@@ -258,8 +301,8 @@ where
                         input_hash,
                         artifact,
                         None,
-                        self.metadata(None, attempts as u64),
-                        0,
+                        self.metadata(None, attempts as u64, call_cost, call_latency),
+                        now_ms(),
                     );
                     self.store.append(actum.clone())?;
                     self.successful += 1;
@@ -270,8 +313,8 @@ where
                         parent.clone(),
                         input_hash,
                         reject.clone(),
-                        self.metadata(Some(raw), attempts as u64),
-                        0,
+                        self.metadata(Some(raw), attempts as u64, call_cost, call_latency),
+                        now_ms(),
                     );
                     self.store.append(failed)?;
                     self.failed += 1;
@@ -308,6 +351,7 @@ where
             .map_err(|error| super::EngineError::System(error.to_string()))?;
         let context = render_active(&projection, block);
         let prompt = encode(&context);
+        let fanout_started = Instant::now();
         let mut tasks = Vec::with_capacity(samples);
         for sample_index in 0..samples {
             let producer = Arc::clone(&self.producer);
@@ -322,6 +366,8 @@ where
             let raw = task
                 .await
                 .map_err(|error| super::EngineError::System(error.to_string()))??;
+            self.gate(budget)?;
+            let call_latency = fanout_started.elapsed().as_millis() as u64;
             let input_hash = self.input_hash(block, &projection, Some(sample_index));
             let decoded = parse_raw(&raw)
                 .map_err(|error| Reject {
@@ -341,8 +387,8 @@ where
                         input_hash,
                         artifact.clone(),
                         None,
-                        self.metadata(None, 0),
-                        0,
+                        self.metadata(None, 0, 1, call_latency),
+                        now_ms(),
                     );
                     self.store.append(actum.clone())?;
                     self.successful += 1;
@@ -353,8 +399,8 @@ where
                         parent.clone(),
                         input_hash,
                         reject.clone(),
-                        self.metadata(Some(raw), 0),
-                        0,
+                        self.metadata(Some(raw), 0, 1, call_latency),
+                        now_ms(),
                     );
                     self.store.append(failed)?;
                     self.failed += 1;
@@ -380,18 +426,115 @@ where
                 }
             }
         }
+        let mut aggregate_cost = 0;
+        let mut aggregate_latency = 0;
+        let mut aggregate_producer = ProducerKind::Engine;
         let aggregate = match &strategy {
             Strategy::Vote => aggregate_vote(&siblings)?,
             Strategy::Union => aggregate_union(&siblings)?,
-            Strategy::Rank => {
-                return Err(super::EngineError::System(
-                    "rank fan-out requires an explicit value function".into(),
-                ))
-            }
+            Strategy::Rank => aggregate_rank(
+                siblings
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (id, artifact))| {
+                        (
+                            id.clone(),
+                            artifact.clone(),
+                            self.ranker.score(artifact) * 1_000 - index as i64,
+                        )
+                    })
+                    .collect(),
+            )?,
             Strategy::Synthesize => {
-                return Err(super::EngineError::System(
-                    "synthesize is a separate stochastic Aggregate proposal".into(),
-                ))
+                let mut synthesis_context = context.clone();
+                synthesis_context.move_.block = BlockType::Aggregate;
+                synthesis_context.move_.instruction =
+                    "Synthesize all sibling artifacts into one result.".into();
+                synthesis_context.obligations = acta_boundary::obligations(BlockType::Aggregate);
+                synthesis_context
+                    .material
+                    .extend(siblings.iter().map(|(id, artifact)| Exhibit {
+                        id: id.clone(),
+                        block: artifact.block(),
+                        content: serde_json::to_string(artifact).expect("artifact serialization"),
+                        role: ExhibitRole::TargetCandidate,
+                    }));
+                let expected_siblings = siblings.iter().map(|x| x.0.clone()).collect::<Vec<_>>();
+                let mut attempt = 0;
+                loop {
+                    self.gate(budget)?;
+                    let started = Instant::now();
+                    let raw = self
+                        .producer
+                        .propose_str(&encode(&synthesis_context), None)
+                        .await?;
+                    self.cost_micros += 1;
+                    let latency = started.elapsed().as_millis() as u64;
+                    let decoded = parse_raw(&raw)
+                        .map_err(|error| Reject {
+                            rule: "parse.json".into(),
+                            field: "$".into(),
+                            detail: error.to_string(),
+                        })
+                        .and_then(|value| decode_value(value, BlockType::Aggregate))
+                        .and_then(|artifact| {
+                            validate(
+                                &artifact,
+                                BlockType::Aggregate,
+                                &synthesis_context,
+                                &projection,
+                                self.store,
+                                &parent,
+                            )?;
+                            let Artifact::Aggregate(value) = &artifact else {
+                                unreachable!()
+                            };
+                            if value.strategy != Strategy::Synthesize {
+                                return Err(Reject {
+                                    rule: "aggregate.strategy".into(),
+                                    field: "strategy".into(),
+                                    detail: "expected synthesize".into(),
+                                });
+                            }
+                            if value.siblings != expected_siblings {
+                                return Err(Reject {
+                                    rule: "aggregate.siblings".into(),
+                                    field: "siblings".into(),
+                                    detail: "must include every sibling in order".into(),
+                                });
+                            }
+                            Ok(artifact)
+                        });
+                    match decoded {
+                        Ok(artifact) => {
+                            aggregate_cost = 1;
+                            aggregate_latency = latency;
+                            aggregate_producer = self.producer.producer_kind();
+                            break artifact;
+                        }
+                        Err(reject) => {
+                            let input_hash = canonical_hash(&(
+                                BlockType::Aggregate,
+                                &projection,
+                                &expected_siblings,
+                                attempt,
+                            ));
+                            let failed = Actum::failure(
+                                parent.clone(),
+                                input_hash,
+                                reject.clone(),
+                                self.metadata(Some(raw), attempt as u64, 1, latency),
+                                now_ms(),
+                            );
+                            self.store.append(failed)?;
+                            self.failed += 1;
+                            if attempt >= max_retries {
+                                return Err(super::EngineError::Reject(reject));
+                            }
+                            attempt += 1;
+                        }
+                    }
+                }
             }
         };
         let mut aggregate_context = context;
@@ -430,10 +573,10 @@ where
             aggregate,
             None,
             Metadata {
-                producer: ProducerKind::Engine,
-                ..self.metadata(None, 0)
+                producer: aggregate_producer,
+                ..self.metadata(None, 0, aggregate_cost, aggregate_latency)
             },
-            0,
+            now_ms(),
         );
         self.store.append(aggregate_actum.clone())?;
         self.successful += 1;
@@ -458,9 +601,36 @@ where
         pipeline: &ExecutablePipeline,
     ) -> Result<RunReport, super::EngineError> {
         pipeline.validate()?;
+        if self.session.root.control.budget_remaining.is_none() {
+            self.session.root.control.budget_remaining = Some(pipeline.budget.max_acta);
+        }
         self.session
             .verify_version()
             .map_err(super::EngineError::System)?;
+        self.successful = self
+            .store
+            .ids()
+            .iter()
+            .filter_map(|id| self.store.get(id))
+            .filter(|a| matches!(a.execution, Execution::Success))
+            .count() as u64;
+        self.failed = self
+            .store
+            .ids()
+            .iter()
+            .filter_map(|id| self.store.get(id))
+            .filter(|a| matches!(a.execution, Execution::Failure { .. }))
+            .count() as u64;
+        self.cost_micros = self
+            .store
+            .ids()
+            .iter()
+            .filter_map(|id| self.store.get(id))
+            .map(|a| a.metadata.cost_micros)
+            .sum();
+        let initial_successful = self.successful;
+        let initial_failed = self.failed;
+        let initial_cost = self.cost_micros;
         let branch = branch.into();
         let mut cursor = self
             .session
@@ -470,7 +640,13 @@ where
             .unwrap_or_else(ActId::root);
         let mut halted = false;
         let mut analyses = Vec::new();
-        for node in &pipeline.nodes {
+        loop {
+            let projection = acta_store::replay_checked(self.session, self.store, &cursor)
+                .map_err(|error| super::EngineError::System(error.to_string()))?;
+            let node_index = projection.control.pipeline_position;
+            let Some(node) = pipeline.nodes.get(node_index) else {
+                break;
+            };
             self.gate(&pipeline.budget)?;
             let actum = match node {
                 PipelineNode::Block(block) => {
@@ -520,8 +696,15 @@ where
                         break;
                     }
                     Route::GoTo(target) => {
-                        self.goto_count += 1;
-                        if self.goto_count > pipeline.budget.goto_iterations {
+                        let routed = acta_store::replay_checked(self.session, self.store, &cursor)
+                            .map_err(|error| super::EngineError::System(error.to_string()))?;
+                        let goto_count = routed
+                            .control
+                            .iteration_counters
+                            .get("goto")
+                            .copied()
+                            .unwrap_or(0);
+                        if goto_count > pipeline.budget.goto_iterations {
                             return Err(super::EngineError::BudgetExhausted);
                         }
                         cursor = target.clone();
@@ -533,9 +716,9 @@ where
         Ok(RunReport {
             branch,
             tip: cursor,
-            successful_acta: self.successful,
-            failed_acta: self.failed,
-            cost_micros: self.cost_micros,
+            successful_acta: self.successful - initial_successful,
+            failed_acta: self.failed - initial_failed,
+            cost_micros: self.cost_micros - initial_cost,
             halted,
             vote_analyses: analyses,
         })

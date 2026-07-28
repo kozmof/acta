@@ -1,6 +1,7 @@
 use acta_boundary::{human_artifact, render_active};
 use acta_core::{canonical_hash, ActId, Actum, BlockType, ProducerKind};
 use acta_store::{append_to_branch, replay_checked, ActaStore, Session};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn inject_human<S: ActaStore>(
     store: &mut S,
@@ -21,7 +22,11 @@ pub fn inject_human<S: ActaStore>(
         human_artifact(raw, block, &context, &projection, store, &parent)?;
     metadata.producer = ProducerKind::Human;
     let input_hash = canonical_hash(&(block, &projection, "human", raw));
-    let actum = Actum::success(parent, input_hash, artifact, None, metadata, 0);
+    let timestamp_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let actum = Actum::success(parent, input_hash, artifact, None, metadata, timestamp_ms);
     append_to_branch(session, store, branch, actum.clone())?;
     Ok(actum)
 }

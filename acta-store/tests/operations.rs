@@ -74,7 +74,13 @@ fn vote_margin_shortcut_avoids_leave_one_out() {
     let ids: Vec<_> = (0..5).map(|n| ActId(format!("s{n}"))).collect();
     let aggregate = Aggregate {
         strategy: Strategy::Vote,
-        result: Box::new(Artifact::Thought(Thought { text: "a".into() })),
+        result: Box::new(Artifact::Decision(Decision {
+            question: "q".into(),
+            choice: "a".into(),
+            rationale: "r".into(),
+            resolves: vec![],
+            route: Route::Continue,
+        })),
         siblings: ids.clone(),
         distribution: ids
             .iter()
@@ -102,4 +108,81 @@ fn replay_refuses_apply_version_mismatch() {
     session.apply_version = "foreign".into();
     let error = replay_checked(&session, &MemoryStore::new(), &ActId::root()).unwrap_err();
     assert!(matches!(error, ReplayError::Version { .. }));
+}
+
+#[test]
+fn rebase_rejects_artifact_invalid_on_destination() {
+    let mut store = MemoryStore::new();
+    let base = claim(ActId::root(), "base");
+    store.append(base.clone()).unwrap();
+    let source = Actum::success(
+        base.id.clone(),
+        "counter".into(),
+        Artifact::CounterExample(CounterExample {
+            target: base.id.clone(),
+            case: "case".into(),
+        }),
+        None,
+        Metadata::default(),
+        1,
+    );
+    let destination = Actum::success(
+        base.id.clone(),
+        "decision".into(),
+        Artifact::Decision(Decision {
+            question: "q".into(),
+            choice: "c".into(),
+            rationale: "r".into(),
+            resolves: vec![base.id.clone()],
+            route: Route::Continue,
+        }),
+        None,
+        Metadata::default(),
+        2,
+    );
+    store.append(source.clone()).unwrap();
+    store.append(destination.clone()).unwrap();
+    let onto = project(&store, &Projection::new("goal"), &destination.id).unwrap();
+    let error = rebase(&store, onto, &destination.id, &source.id, &base.id).unwrap_err();
+    assert!(matches!(error, MergeError::Invalid { .. }));
+}
+
+#[test]
+fn merge_conflicts_are_semantic_not_block_name_based() {
+    let left = claim(ActId::root(), "left");
+    let right = claim(ActId::root(), "right");
+    assert!(merge_conflicts(&Projection::new("goal"), &[left], &[right]).is_empty());
+
+    let target = claim(ActId::root(), "target");
+    let base = apply_actum(&Projection::new("goal"), &target);
+    let critique = Actum::success(
+        target.id.clone(),
+        "critique".into(),
+        Artifact::Critique(Critique {
+            target: target.id.clone(),
+            objection: "fatal".into(),
+            severity: Severity::Fatal,
+        }),
+        None,
+        Metadata::default(),
+        1,
+    );
+    let decision = Actum::success(
+        target.id.clone(),
+        "decision".into(),
+        Artifact::Decision(Decision {
+            question: "q".into(),
+            choice: "c".into(),
+            rationale: "r".into(),
+            resolves: vec![target.id],
+            route: Route::Continue,
+        }),
+        None,
+        Metadata::default(),
+        2,
+    );
+    let conflicts = merge_conflicts(&base, &[critique], &[decision]);
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].left_block, BlockType::Critique);
+    assert_eq!(conflicts[0].right_block, BlockType::Decision);
 }

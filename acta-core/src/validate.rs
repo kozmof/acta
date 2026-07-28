@@ -200,6 +200,23 @@ pub fn validate<V: ValidationView>(
                 ));
             }
             let expected_inner = x.result.block();
+            match x.strategy {
+                Strategy::Vote if expected_inner != BlockType::Decision => {
+                    return Err(Reject::new(
+                        "aggregate.strategy",
+                        "strategy",
+                        "vote requires Decision siblings",
+                    ));
+                }
+                Strategy::Union if !expected_inner.commutes() => {
+                    return Err(Reject::new(
+                        "aggregate.strategy",
+                        "strategy",
+                        "union requires a commuting artifact type",
+                    ));
+                }
+                _ => {}
+            }
             for id in &x.siblings {
                 integrity(view, id, &[expected_inner], "siblings")?;
                 if view.parent_of(id).as_ref() != Some(parent) {

@@ -175,7 +175,7 @@ fn aggregate_distribution_must_be_total() {
         parents: BTreeMap::from([(sibling.clone(), parent.clone())]),
     };
     let artifact = Artifact::Aggregate(Aggregate {
-        strategy: Strategy::Vote,
+        strategy: Strategy::Union,
         result: Box::new(Artifact::Thought(Thought { text: "x".into() })),
         siblings: vec![sibling.clone()],
         distribution: BTreeMap::new(),
@@ -190,4 +190,30 @@ fn aggregate_distribution_must_be_total() {
     )
     .unwrap_err();
     assert_eq!(error.rule, "distribution.total");
+}
+
+#[test]
+fn aggregate_strategy_contracts_are_enforced() {
+    let parent = id("parent");
+    let sibling = id("sibling");
+    let view = View {
+        blocks: BTreeMap::from([(sibling.clone(), BlockType::Thought)]),
+        parents: BTreeMap::from([(sibling.clone(), parent.clone())]),
+    };
+    let artifact = Artifact::Aggregate(Aggregate {
+        strategy: Strategy::Vote,
+        result: Box::new(Artifact::Thought(Thought { text: "x".into() })),
+        siblings: vec![sibling.clone()],
+        distribution: BTreeMap::from([(sibling.clone(), "x".into())]),
+    });
+    let error = validate(
+        &artifact,
+        BlockType::Aggregate,
+        &context(BlockType::Aggregate, vec![(sibling, BlockType::Thought)]),
+        &Projection::new("goal"),
+        &view,
+        &parent,
+    )
+    .unwrap_err();
+    assert_eq!(error.rule, "aggregate.strategy");
 }
