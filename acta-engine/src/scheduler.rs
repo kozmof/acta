@@ -162,6 +162,20 @@ impl ExecutablePipeline {
             if !legal {
                 return Err(super::EngineError::IllTyped(block));
             }
+            if let PipelineNode::FanOut {
+                strategy, block, ..
+            } = node
+            {
+                match strategy {
+                    Strategy::Vote if *block != BlockType::Decision => {
+                        return Err(super::EngineError::IllTyped(*block));
+                    }
+                    Strategy::Union if !block.commutes() => {
+                        return Err(super::EngineError::IllTyped(*block));
+                    }
+                    _ => {}
+                }
+            }
             p.any_material = true;
             match block {
                 BlockType::Thought => p.thought = true,
@@ -172,8 +186,9 @@ impl ExecutablePipeline {
                 BlockType::Test => p.pending_test = true,
                 BlockType::Evidence => {
                     p.evidence = true;
-                    // The runtime outcome may be inconclusive, which preserves pending.
-                    p.pending_test = true;
+                    // Pass/Fail consume the test, so another Evidence is not
+                    // guaranteed to satisfy its precondition.
+                    p.pending_test = false;
                 }
                 BlockType::Decision => p.decision = true,
                 _ => {}
@@ -323,6 +338,19 @@ where
         }
     }
 
+    fn charge(
+        &mut self,
+        budget: &super::Budget,
+        cost_micros: u64,
+    ) -> Result<(), super::EngineError> {
+        self.cost_micros = self.cost_micros.saturating_add(cost_micros);
+        if budget.cost_ceiling_micros > 0 && self.cost_micros > budget.cost_ceiling_micros {
+            Err(super::EngineError::BudgetExhausted)
+        } else {
+            Ok(())
+        }
+    }
+
     fn input_hash(
         &self,
         block: BlockType,
@@ -401,7 +429,7 @@ where
                         .propose_with_metadata(&prompt, sample_index)
                         .await?;
                     call_cost = proposal.cost_micros;
-                    self.cost_micros = self.cost_micros.saturating_add(call_cost);
+                    self.charge(budget, call_cost)?;
                     proposal
                 }
             } else {
@@ -410,7 +438,7 @@ where
                     .propose_with_metadata(&prompt, sample_index)
                     .await?;
                 call_cost = proposal.cost_micros;
-                self.cost_micros = self.cost_micros.saturating_add(call_cost);
+                self.charge(budget, call_cost)?;
                 proposal
             };
             let call_latency = call_started.elapsed().as_millis() as u64;
@@ -513,7 +541,7 @@ where
                 .await
                 .map_err(|error| super::EngineError::System(error.to_string()))??;
             let call_cost = proposal.cost_micros;
-            self.cost_micros = self.cost_micros.saturating_add(call_cost);
+            self.charge(budget, call_cost)?;
             let call_latency = fanout_started.elapsed().as_millis() as u64;
             let input_hash = self.input_hash(block, &projection, Some(sample_index));
             let decoded = parse_raw(&proposal.raw)
@@ -658,7 +686,7 @@ where
                         .propose_with_metadata(&encode(&synthesis_context), None)
                         .await?;
                     let proposal_cost = proposal.cost_micros;
-                    self.cost_micros = self.cost_micros.saturating_add(proposal_cost);
+                    self.charge(budget, proposal_cost)?;
                     let latency = started.elapsed().as_millis() as u64;
                     let decoded = parse_raw(&proposal.raw)
                         .map_err(|error| Reject {
@@ -971,8 +999,8 @@ where
             acta_store::advance_branch(self.session, &branch, &actum);
             cursor = actum.id.clone();
             if let Some(backtrack) = self.backtrack_target(&actum) {
+                acta_store::move_branch_cursor(self.session, &branch, &actum.id, backtrack.clone());
                 cursor = backtrack;
-                self.session.branches.insert(branch.clone(), cursor.clone());
                 continue;
             }
             if let Some(Artifact::Decision(decision)) =
@@ -989,8 +1017,13 @@ where
                         if goto_iterations > pipeline.budget.goto_iterations {
                             return Err(super::EngineError::BudgetExhausted);
                         }
+                        acta_store::move_branch_cursor(
+                            self.session,
+                            &branch,
+                            &actum.id,
+                            target.clone(),
+                        );
                         cursor = target.clone();
-                        self.session.branches.insert(branch.clone(), cursor.clone());
                     }
                 }
             }

@@ -99,6 +99,14 @@ pub fn append_to_branch<S: ActaStore>(
     actum: acta_core::Actum,
 ) -> Result<(), StoreError> {
     store.append(actum.clone())?;
+    session.record(&actum);
     advance_branch(session, branch, &actum);
     Ok(())
+}
+
+/// Move a branch cursor without losing the abandoned suffix from the trace.
+pub fn move_branch_cursor(session: &mut Session, branch: &str, from: &ActId, to: ActId) {
+    session.branches.insert(branch.to_owned(), to.clone());
+    session.frontier.remove(from);
+    session.frontier.insert(to);
 }

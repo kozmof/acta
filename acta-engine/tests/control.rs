@@ -113,3 +113,56 @@ fn decision_rejects_unrelated_assumption_material() {
         Err(EngineError::IllTyped(BlockType::Decision))
     ));
 }
+
+#[test]
+fn evidence_postcondition_is_not_assumed_to_preserve_pending_test() {
+    let pipeline = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::Block(BlockType::Claim),
+            PipelineNode::Block(BlockType::Test),
+            PipelineNode::Block(BlockType::Evidence),
+            PipelineNode::Block(BlockType::Evidence),
+        ],
+        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        max_retries: 0,
+    };
+    assert!(matches!(
+        pipeline.validate(),
+        Err(EngineError::IllTyped(BlockType::Evidence))
+    ));
+}
+
+#[test]
+fn fan_out_strategy_contracts_are_checked_before_execution() {
+    let vote = ExecutablePipeline {
+        nodes: vec![PipelineNode::FanOut {
+            block: BlockType::Thought,
+            samples: 3,
+            strategy: acta_core::Strategy::Vote,
+        }],
+        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        max_retries: 0,
+    };
+    assert!(matches!(
+        vote.validate(),
+        Err(EngineError::IllTyped(BlockType::Thought))
+    ));
+
+    let union = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::FanOut {
+                block: BlockType::Claim,
+                samples: 3,
+                strategy: acta_core::Strategy::Union,
+            },
+        ],
+        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        max_retries: 0,
+    };
+    assert!(matches!(
+        union.validate(),
+        Err(EngineError::IllTyped(BlockType::Claim))
+    ));
+}

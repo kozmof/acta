@@ -220,9 +220,11 @@ async fn failed_evidence_forces_backtrack_but_remains_recorded() {
         PipelineNode::Block(BlockType::Evidence),
         PipelineNode::Block(BlockType::Decision),
     ];
-    let (report, _, store) = run(nodes, Outcome::Fail).await;
+    let (report, session, store) = run(nodes, Outcome::Fail).await;
     assert_eq!(report.successful_acta, 7);
     assert_eq!(store.acta().count(), 7);
+    assert_eq!(session.frontier.len(), 1);
+    assert!(session.frontier.contains(&report.tip));
 }
 
 #[tokio::test]
@@ -556,4 +558,39 @@ async fn composed_step_is_persisted_as_a_verifiable_pipeline_path() {
         assert_eq!(frame.length, 2);
     }
     assert_eq!(store.get(&composed.tip).unwrap().parent, composed.acta[0]);
+}
+
+#[test]
+fn human_injection_is_registered_in_the_session_trace() {
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let raw = serde_json::to_string(&Artifact::Thought(Thought {
+        text: "human note".into(),
+    }))
+    .unwrap();
+
+    let actum = inject_human(&mut store, &mut session, "main", BlockType::Thought, &raw).unwrap();
+    assert!(session.acta.contains(&actum.id));
+    assert_eq!(session.branches["main"], actum.id);
+}
+
+#[tokio::test]
+async fn reported_cost_over_ceiling_is_not_committed() {
+    let producer = Arc::new(ToolRecordingProducer);
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![PipelineNode::Block(BlockType::Thought)],
+        budget: Budget::bounded(10, 10, Duration::from_secs(1)).unwrap(),
+        max_retries: 0,
+    };
+
+    let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run("main", &pipeline)
+        .await;
+    assert!(matches!(result, Err(EngineError::BudgetExhausted)));
+    assert_eq!(store.acta().count(), 0);
+    assert!(session.acta.is_empty());
+    assert_eq!(session.branches["main"], ActId::root());
 }
