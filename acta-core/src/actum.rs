@@ -50,6 +50,14 @@ pub struct ToolCall {
     pub pinned_result: String,
 }
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+pub struct ComposedStep {
+    pub base: ActId,
+    pub sample_index: usize,
+    pub position: usize,
+    pub length: usize,
+}
+
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub struct Metadata {
     pub producer: ProducerKind,
     pub model: Option<String>,
@@ -57,6 +65,8 @@ pub struct Metadata {
     pub stages: StageVersions,
     pub token_budget: Option<u64>,
     pub raw_rejected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composed_step: Option<ComposedStep>,
     #[serde(default)]
     pub retry_count: u64,
     #[serde(default)]
@@ -70,9 +80,15 @@ impl Default for Metadata {
             producer: ProducerKind::Engine,
             model: None,
             sampling: None,
-            stages: StageVersions::default(),
-            token_budget: None,
+            stages: StageVersions {
+                render: crate::RENDER_POLICY_VERSION.into(),
+                serialize: crate::SERIALIZE_TEMPLATE_VERSION.into(),
+                parse: crate::PARSE_VERSION.into(),
+                validate: crate::VALIDATE_VERSION.into(),
+            },
+            token_budget: Some(0),
             raw_rejected: None,
+            composed_step: None,
             retry_count: 0,
             tool_calls: vec![],
             cost_micros: 0,

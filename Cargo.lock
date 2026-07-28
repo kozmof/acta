@@ -52,6 +52,7 @@ dependencies = [
 name = "acta-store"
 version = "0.1.0"
 dependencies = [
+ "acta-boundary",
  "acta-core",
  "serde",
  "serde_json",

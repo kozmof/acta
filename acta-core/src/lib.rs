@@ -28,3 +28,8 @@ pub use projection::*;
 pub use typed_id::*;
 pub use validate::*;
 pub use version::*;
+
+pub const RENDER_POLICY_VERSION: &str = "ancestor-material-v3-budgeted";
+pub const SERIALIZE_TEMPLATE_VERSION: &str = "artifact-wire-json-v2";
+pub const PARSE_VERSION: &str = "serde-json-v2";
+pub const VALIDATE_VERSION: &str = "spec-v3.0-v2";

@@ -2,10 +2,9 @@ use crate::{instruction, obligations};
 use acta_core::{Artifact, BlockType, Context, Exhibit, ExhibitRole, Move, Projection};
 use std::collections::BTreeSet;
 
-pub const RENDER_POLICY_VERSION: &str = "ancestor-material-v3-budgeted";
-pub const SERIALIZE_TEMPLATE_VERSION: &str = "artifact-wire-json-v2";
-pub const PARSE_VERSION: &str = "serde-json-v2";
-pub const VALIDATE_VERSION: &str = "spec-v3.0-v2";
+pub use acta_core::{
+    PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION, VALIDATE_VERSION,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("unsupported render policy version: {0}")]

@@ -5,9 +5,11 @@ edition.workspace = true
 license.workspace = true
 [dependencies]
 acta-core = { path = "../acta-core" }
+acta-boundary = { path = "../acta-boundary" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+acta-boundary = { path = "../acta-boundary" }
 tempfile = "3"

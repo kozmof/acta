@@ -25,6 +25,10 @@ pub enum StoreError {
     Integrity(#[from] IntegrityError),
     #[error("artifact violates its fiber contract: {0}")]
     Semantic(#[from] Reject),
+    #[error("actum metadata is incomplete: {0}")]
+    Metadata(String),
+    #[error("unsupported recorded render policy: {0}")]
+    RenderPolicy(String),
     #[error("reference does not exist: {0}")]
     MissingReference(ActId),
     #[error("superseded actum does not exist: {0}")]
@@ -55,6 +59,22 @@ impl MemoryStore {
     }
     fn validate_candidate(&self, actum: &Actum) -> Result<(), StoreError> {
         verify_actum(actum)?;
+        for (name, version) in [
+            ("render", &actum.metadata.stages.render),
+            ("serialize", &actum.metadata.stages.serialize),
+            ("parse", &actum.metadata.stages.parse),
+            ("validate", &actum.metadata.stages.validate),
+        ] {
+            if version.trim().is_empty() {
+                return Err(StoreError::Metadata(format!(
+                    "missing {name} stage version"
+                )));
+            }
+        }
+        let token_budget = actum
+            .metadata
+            .token_budget
+            .ok_or_else(|| StoreError::Metadata("missing render token budget".into()))?;
         if self.acta.contains_key(&actum.id) {
             return Err(StoreError::Duplicate(actum.id.clone()));
         }
@@ -69,38 +89,29 @@ impl MemoryStore {
         if let Some(artifact) = &actum.artifact {
             let projection = project(self, &Projection::default(), &actum.parent)
                 .map_err(|_| StoreError::MissingParent(actum.parent.clone()))?;
-            let mut material = projection
-                .material
-                .iter()
-                .map(|(id, value)| Exhibit {
-                    id: id.clone(),
-                    block: value.block(),
-                    content: serde_json::to_string(value).expect("artifact serialization"),
-                    role: ExhibitRole::TargetCandidate,
-                })
-                .collect::<Vec<_>>();
+            let mut context = acta_boundary::render_active_versioned(
+                &projection,
+                artifact.block(),
+                &actum.metadata.stages.render,
+                token_budget,
+            )
+            .map_err(|error| StoreError::RenderPolicy(error.0))?;
             if let Artifact::Aggregate(aggregate) = artifact {
-                material.extend(aggregate.siblings.iter().filter_map(|id| {
-                    self.acta
-                        .get(id)
-                        .and_then(|sibling| sibling.artifact.as_ref())
-                        .map(|value| Exhibit {
-                            id: id.clone(),
-                            block: value.block(),
-                            content: serde_json::to_string(value).expect("artifact serialization"),
-                            role: ExhibitRole::TargetCandidate,
-                        })
-                }));
+                context
+                    .material
+                    .extend(aggregate.siblings.iter().filter_map(|id| {
+                        self.acta
+                            .get(id)
+                            .and_then(|sibling| sibling.artifact.as_ref())
+                            .map(|value| Exhibit {
+                                id: id.clone(),
+                                block: value.block(),
+                                content: serde_json::to_string(value)
+                                    .expect("artifact serialization"),
+                                role: ExhibitRole::TargetCandidate,
+                            })
+                    }));
             }
-            let context = Context {
-                goal: projection.goal.clone(),
-                move_: Move {
-                    block: artifact.block(),
-                    instruction: "persisted artifact validation".into(),
-                },
-                material,
-                obligations: serde_json::Value::Null,
-            };
             validate(
                 artifact,
                 artifact.block(),
@@ -162,6 +173,11 @@ impl ValidationView for MemoryStore {
     fn parent_of(&self, id: &ActId) -> Option<ActId> {
         self.acta.get(id).map(|a| a.parent.clone())
     }
+    fn composed_step_of(&self, id: &ActId) -> Option<ComposedStep> {
+        self.acta
+            .get(id)
+            .and_then(|a| a.metadata.composed_step.clone())
+    }
 }
 impl ActaStore for MemoryStore {
     fn append(&mut self, actum: Actum) -> Result<(), StoreError> {
@@ -219,6 +235,9 @@ impl ValidationView for JsonlStore {
     fn parent_of(&self, id: &ActId) -> Option<ActId> {
         self.memory.parent_of(id)
     }
+    fn composed_step_of(&self, id: &ActId) -> Option<ComposedStep> {
+        self.memory.composed_step_of(id)
+    }
 }
 impl ActaStore for JsonlStore {
     fn append(&mut self, actum: Actum) -> Result<(), StoreError> {
@@ -253,6 +272,8 @@ pub struct Session {
     pub goal: String,
     pub apply_version: String,
     pub root: Projection,
+    #[serde(default)]
+    pub acta: BTreeSet<ActId>,
     pub branches: BTreeMap<String, ActId>,
     pub frontier: BTreeSet<ActId>,
 }
@@ -263,6 +284,7 @@ impl Session {
             root: Projection::new(&goal),
             goal,
             apply_version: apply_version(),
+            acta: BTreeSet::new(),
             branches: BTreeMap::from([("main".into(), ActId::root())]),
             frontier: BTreeSet::from([ActId::root()]),
         }
@@ -280,5 +302,8 @@ impl Session {
     }
     pub fn branch(&mut self, name: impl Into<String>, at: ActId) {
         self.branches.insert(name.into(), at);
+    }
+    pub fn record(&mut self, actum: &Actum) {
+        self.acta.insert(actum.id.clone());
     }
 }

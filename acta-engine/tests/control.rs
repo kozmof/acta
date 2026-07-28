@@ -97,3 +97,19 @@ fn decision_requires_prior_reasoning_material() {
         Err(EngineError::IllTyped(BlockType::Decision))
     ));
 }
+
+#[test]
+fn decision_rejects_unrelated_assumption_material() {
+    let pipeline = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Assumption),
+            PipelineNode::Block(BlockType::Decision),
+        ],
+        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        max_retries: 0,
+    };
+    assert!(matches!(
+        pipeline.validate(),
+        Err(EngineError::IllTyped(BlockType::Decision))
+    ));
+}

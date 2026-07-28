@@ -517,3 +517,43 @@ async fn producer_tool_calls_are_pinned_in_the_actum() {
     assert_eq!(report.cost_micros, 37);
     assert_eq!(actum.metadata.tool_calls[0].pinned_result, "42");
 }
+
+#[tokio::test]
+async fn composed_step_is_persisted_as_a_verifiable_pipeline_path() {
+    let producer = Arc::new(ContextProducer {
+        calls: AtomicUsize::new(0),
+        evidence_outcome: Outcome::Pass,
+        evidence_calls: AtomicUsize::new(0),
+    });
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::Block(BlockType::Claim),
+        ],
+        budget: budget(),
+        max_retries: 0,
+    };
+    let composed = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_composed_step(ActId::root(), 7, &pipeline)
+        .await
+        .unwrap();
+    assert_eq!(composed.acta.len(), 2);
+    assert!(matches!(composed.result, Artifact::Claim(_)));
+    for (position, id) in composed.acta.iter().enumerate() {
+        let frame = store
+            .get(id)
+            .unwrap()
+            .metadata
+            .composed_step
+            .as_ref()
+            .unwrap();
+        assert_eq!(frame.base, ActId::root());
+        assert_eq!(frame.sample_index, 7);
+        assert_eq!(frame.position, position);
+        assert_eq!(frame.length, 2);
+    }
+    assert_eq!(store.get(&composed.tip).unwrap().parent, composed.acta[0]);
+}

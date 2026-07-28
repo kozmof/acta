@@ -96,6 +96,7 @@ struct SymbolicProjection {
     claim: bool,
     hypothesis: bool,
     assumption: bool,
+    critique: bool,
     pending_test: bool,
     decision: bool,
     evidence: bool,
@@ -154,7 +155,7 @@ impl ExecutablePipeline {
                 BlockType::Critique => p.claim || p.hypothesis || p.assumption,
                 BlockType::CounterExample | BlockType::Test => p.claim || p.hypothesis,
                 BlockType::Evidence => p.pending_test,
-                BlockType::Decision => p.any_material,
+                BlockType::Decision => p.thought || p.claim || p.evidence || p.critique,
                 BlockType::Aggregate => false,
                 BlockType::Output => p.decision,
             };
@@ -167,6 +168,7 @@ impl ExecutablePipeline {
                 BlockType::Hypothesis => p.hypothesis = true,
                 BlockType::Claim => p.claim = true,
                 BlockType::Assumption => p.assumption = true,
+                BlockType::Critique => p.critique = true,
                 BlockType::Test => p.pending_test = true,
                 BlockType::Evidence => {
                     p.evidence = true;
@@ -205,6 +207,14 @@ impl ProposeCache for InMemoryProposeCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(key, value);
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct ComposedRun {
+    pub base: ActId,
+    pub tip: ActId,
+    pub acta: Vec<ActId>,
+    pub result: Artifact,
 }
 
 #[derive(Clone, Debug)]
@@ -267,6 +277,7 @@ pub struct Scheduler<'a, S, P, C> {
     successful: u64,
     failed: u64,
     cost_micros: u64,
+    composed_step: Option<ComposedStep>,
 }
 
 impl<'a, S, P, C> Scheduler<'a, S, P, C>
@@ -287,6 +298,7 @@ where
             successful: 0,
             failed: 0,
             cost_micros: 0,
+            composed_step: None,
         }
     }
 
@@ -351,6 +363,7 @@ where
                 validate: VALIDATE_VERSION.into(),
             },
             raw_rejected,
+            composed_step: self.composed_step.clone(),
             retry_count,
             cost_micros,
             latency_ms,
@@ -432,6 +445,7 @@ where
                         now_ms(),
                     );
                     self.store.append(actum.clone())?;
+                    self.session.record(&actum);
                     self.successful += 1;
                     return Ok(actum);
                 }
@@ -450,7 +464,8 @@ where
                         ),
                         now_ms(),
                     );
-                    self.store.append(failed)?;
+                    self.store.append(failed.clone())?;
+                    self.session.record(&failed);
                     self.failed += 1;
                     attempts += 1;
                     if attempts > final_attempt {
@@ -523,6 +538,7 @@ where
                         now_ms(),
                     );
                     self.store.append(actum.clone())?;
+                    self.session.record(&actum);
                     self.successful += 1;
                     siblings.push((actum.id, artifact));
                 }
@@ -541,7 +557,8 @@ where
                         ),
                         now_ms(),
                     );
-                    self.store.append(failed)?;
+                    self.store.append(failed.clone())?;
+                    self.session.record(&failed);
                     self.failed += 1;
                     if max_retries == 0 {
                         return Err(super::EngineError::Reject(reject));
@@ -707,7 +724,8 @@ where
                                 ),
                                 now_ms(),
                             );
-                            self.store.append(failed)?;
+                            self.store.append(failed.clone())?;
+                            self.session.record(&failed);
                             self.failed += 1;
                             if attempt >= max_retries {
                                 return Err(super::EngineError::Reject(reject));
@@ -766,6 +784,7 @@ where
             now_ms(),
         );
         self.store.append(aggregate_actum.clone())?;
+        self.session.record(&aggregate_actum);
         self.successful += 1;
         Ok((aggregate_actum, analysis))
     }
@@ -782,12 +801,78 @@ where
         }
     }
 
+    pub async fn run_composed_step(
+        &mut self,
+        base: ActId,
+        sample_index: usize,
+        pipeline: &ExecutablePipeline,
+    ) -> Result<ComposedRun, super::EngineError> {
+        pipeline.validate()?;
+        let nodes = pipeline.flattened_nodes();
+        let length = nodes.len();
+        let mut cursor = base.clone();
+        let mut acta = Vec::with_capacity(length);
+        for (position, node) in nodes.iter().enumerate() {
+            self.composed_step = Some(ComposedStep {
+                base: base.clone(),
+                sample_index,
+                position,
+                length,
+            });
+            let outcome = match node {
+                PipelineNode::Block(block) => self
+                    .propose_one(
+                        cursor.clone(),
+                        *block,
+                        Some(sample_index.saturating_mul(length).saturating_add(position)),
+                        0,
+                        pipeline.max_retries,
+                        &pipeline.budget,
+                    )
+                    .await
+                    .map(|actum| (actum, None)),
+                PipelineNode::FanOut {
+                    block,
+                    samples,
+                    strategy,
+                } => {
+                    self.fan_out(
+                        cursor.clone(),
+                        (*block, *samples, strategy.clone()),
+                        pipeline.max_retries,
+                        &pipeline.budget,
+                    )
+                    .await
+                }
+                PipelineNode::SubPipeline(_) => unreachable!("sub-pipelines are flattened"),
+            };
+            self.composed_step = None;
+            let (actum, _) = outcome?;
+            cursor = actum.id.clone();
+            acta.push(cursor.clone());
+        }
+        let terminal = self
+            .store
+            .get(&cursor)
+            .and_then(|actum| actum.artifact.clone())
+            .ok_or_else(|| {
+                super::EngineError::System("composed step has no terminal artifact".into())
+            })?;
+        Ok(ComposedRun {
+            base,
+            tip: cursor,
+            acta,
+            result: terminal,
+        })
+    }
+
     pub async fn run(
         &mut self,
         branch: impl Into<String>,
         pipeline: &ExecutablePipeline,
     ) -> Result<RunReport, super::EngineError> {
         pipeline.validate()?;
+        self.started = Instant::now();
         if self.session.root.control.budget_remaining.is_none() {
             self.session.root.control.budget_remaining = Some(pipeline.budget.max_acta);
         }
@@ -795,22 +880,22 @@ where
             .verify_version()
             .map_err(super::EngineError::System)?;
         self.successful = self
-            .store
-            .ids()
+            .session
+            .acta
             .iter()
             .filter_map(|id| self.store.get(id))
             .filter(|a| matches!(a.execution, Execution::Success))
             .count() as u64;
         self.failed = self
-            .store
-            .ids()
+            .session
+            .acta
             .iter()
             .filter_map(|id| self.store.get(id))
             .filter(|a| matches!(a.execution, Execution::Failure { .. }))
             .count() as u64;
         self.cost_micros = self
-            .store
-            .ids()
+            .session
+            .acta
             .iter()
             .filter_map(|id| self.store.get(id))
             .map(|a| a.metadata.cost_micros)
@@ -829,8 +914,8 @@ where
         let mut halted = false;
         let mut analyses = Vec::new();
         let mut goto_iterations = self
-            .store
-            .ids()
+            .session
+            .acta
             .iter()
             .filter_map(|id| self.store.get(id))
             .filter(|actum| {

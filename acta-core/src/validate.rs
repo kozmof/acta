@@ -20,6 +20,9 @@ impl Reject {
 pub trait ValidationView {
     fn block_of(&self, id: &ActId) -> Option<BlockType>;
     fn parent_of(&self, id: &ActId) -> Option<ActId>;
+    fn composed_step_of(&self, _id: &ActId) -> Option<ComposedStep> {
+        None
+    }
 }
 fn present(field: &str, value: &str) -> Result<(), Reject> {
     if value.trim().is_empty() {
@@ -41,6 +44,36 @@ fn allowed_refs(artifact: &Artifact, ctx: &Context) -> Result<(), Reject> {
     }
     Ok(())
 }
+fn composed_child_of<V: ValidationView>(view: &V, terminal: &ActId, base: &ActId) -> bool {
+    let Some(terminal_step) = view.composed_step_of(terminal) else {
+        return false;
+    };
+    if &terminal_step.base != base
+        || terminal_step.length == 0
+        || terminal_step.position + 1 != terminal_step.length
+    {
+        return false;
+    }
+    let mut cursor = terminal.clone();
+    for expected in (0..terminal_step.length).rev() {
+        let Some(step) = view.composed_step_of(&cursor) else {
+            return false;
+        };
+        if step.base != terminal_step.base
+            || step.sample_index != terminal_step.sample_index
+            || step.length != terminal_step.length
+            || step.position != expected
+        {
+            return false;
+        }
+        let Some(parent) = view.parent_of(&cursor) else {
+            return false;
+        };
+        cursor = parent;
+    }
+    cursor == *base
+}
+
 fn integrity<V: ValidationView>(
     view: &V,
     id: &ActId,
@@ -219,7 +252,9 @@ pub fn validate<V: ValidationView>(
             }
             for id in &x.siblings {
                 integrity(view, id, &[expected_inner], "siblings")?;
-                if view.parent_of(id).as_ref() != Some(parent) {
+                if view.parent_of(id).as_ref() != Some(parent)
+                    && !composed_child_of(view, id, parent)
+                {
                     return Err(Reject::new(
                         "aggregate.family",
                         "siblings",
