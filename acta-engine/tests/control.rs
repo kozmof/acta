@@ -194,3 +194,55 @@ fn independent_graph_nodes_are_rejected_until_branch_aware_execution_exists() {
         Err(EngineError::InvalidPipelineGraph(_))
     ));
 }
+
+#[test]
+fn destructive_steps_do_not_guarantee_targets_for_later_blocks() {
+    let cases = [
+        vec![
+            BlockType::Thought,
+            BlockType::Claim,
+            BlockType::Critique,
+            BlockType::Test,
+        ],
+        vec![
+            BlockType::Thought,
+            BlockType::Hypothesis,
+            BlockType::CounterExample,
+            BlockType::Test,
+        ],
+        vec![
+            BlockType::Thought,
+            BlockType::Claim,
+            BlockType::Decision,
+            BlockType::Test,
+        ],
+    ];
+    for blocks in cases {
+        let pipeline = ExecutablePipeline {
+            nodes: blocks.into_iter().map(PipelineNode::Block).collect(),
+            budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+            max_retries: 0,
+        };
+        assert!(matches!(
+            pipeline.validate(),
+            Err(EngineError::IllTyped(BlockType::Test))
+        ));
+    }
+}
+
+#[test]
+fn graph_contracts_are_checked_per_dependency_path() {
+    use acta_engine::{PipelineGraph, PipelineGraphNode};
+    use std::collections::BTreeSet;
+    let graph = PipelineGraph {
+        nodes: vec![PipelineGraphNode {
+            id: "invalid-root".into(),
+            node: PipelineNode::Block(BlockType::Hypothesis),
+            after: BTreeSet::new(),
+        }],
+    };
+    assert!(matches!(
+        graph.validate_contracts(&Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(), 0),
+        Err(EngineError::IllTyped(BlockType::Hypothesis))
+    ));
+}

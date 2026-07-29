@@ -370,3 +370,18 @@ fn commuting_evidence_merges_with_its_pending_test_visible() {
     let projection = project(&store, &Projection::new("goal"), &committed[0].id).unwrap();
     assert!(projection.passed_tests.contains(&test.id));
 }
+
+#[test]
+fn serialized_envelope_exposes_and_verifies_block_tag() {
+    let valid = claim(ActId::root(), "claim");
+    let json = serde_json::to_value(&valid).unwrap();
+    assert_eq!(json["block"], "claim");
+
+    let mut corrupted = valid;
+    corrupted.block = BlockType::Thought;
+    let error = MemoryStore::new().append(corrupted).unwrap_err();
+    assert!(matches!(
+        error,
+        StoreError::Integrity(IntegrityError::BlockMismatch)
+    ));
+}

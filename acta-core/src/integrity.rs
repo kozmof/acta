@@ -12,11 +12,16 @@ pub enum IntegrityError {
     FailureWithArtifact,
     #[error("failed actum supersedes another actum")]
     FailedSupersedes,
+    #[error("actum block does not match its artifact or failure tag")]
+    BlockMismatch,
 }
 
 pub fn verify_actum(actum: &Actum) -> Result<(), IntegrityError> {
     let derived = match (&actum.execution, &actum.artifact) {
         (Execution::Success, Some(artifact)) => {
+            if actum.block != artifact.block() {
+                return Err(IntegrityError::BlockMismatch);
+            }
             if actum.references != artifact.references() {
                 return Err(IntegrityError::ReferencesMismatch);
             }
@@ -32,7 +37,10 @@ pub fn verify_actum(actum: &Actum) -> Result<(), IntegrityError> {
         }
         (Execution::Success, None) => return Err(IntegrityError::SuccessWithoutArtifact),
         (Execution::Failure { .. }, Some(_)) => return Err(IntegrityError::FailureWithArtifact),
-        (Execution::Failure { .. }, None) => {
+        (Execution::Failure { block, .. }, None) => {
+            if &actum.block != block {
+                return Err(IntegrityError::BlockMismatch);
+            }
             if actum.supersedes.is_some() {
                 return Err(IntegrityError::FailedSupersedes);
             }

@@ -834,3 +834,62 @@ async fn whole_subpipeline_can_be_replicated_and_joined() {
             .is_some_and(|step| step.position + 1 == step.length)
     }));
 }
+
+struct ConcurrentGraphProducer {
+    active: AtomicUsize,
+    max_active: AtomicUsize,
+}
+
+#[async_trait]
+impl StringPropose for ConcurrentGraphProducer {
+    async fn propose_str(
+        &self,
+        prompt: &str,
+        _sample_index: Option<usize>,
+    ) -> Result<String, ProduceError> {
+        let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_active.fetch_max(active, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        let context: Context = serde_json::from_str(prompt).unwrap();
+        let artifact = match context.move_.block {
+            BlockType::Thought => Artifact::Thought(Thought { text: "t".into() }),
+            BlockType::Assumption => Artifact::Assumption(Assumption {
+                premise: "p".into(),
+                scope: "s".into(),
+            }),
+            other => return Err(ProduceError::Other(format!("unexpected {other:?}"))),
+        };
+        Ok(serde_json::to_string(&artifact).unwrap())
+    }
+}
+
+#[tokio::test]
+async fn independent_graph_block_calls_overlap() {
+    let producer = Arc::new(ConcurrentGraphProducer {
+        active: AtomicUsize::new(0),
+        max_active: AtomicUsize::new(0),
+    });
+    let graph = PipelineGraph {
+        nodes: vec![
+            PipelineGraphNode {
+                id: "thought".into(),
+                node: PipelineNode::Block(BlockType::Thought),
+                after: std::collections::BTreeSet::new(),
+            },
+            PipelineGraphNode {
+                id: "assumption".into(),
+                node: PipelineNode::Block(BlockType::Assumption),
+                after: std::collections::BTreeSet::new(),
+            },
+        ],
+    };
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .run_graph("main", &graph, &budget(), 0)
+        .await
+        .unwrap();
+    assert!(producer.max_active.load(Ordering::SeqCst) >= 2);
+}

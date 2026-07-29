@@ -131,6 +131,9 @@ pub enum Execution {
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub struct Actum {
     pub id: ActId,
+    /// Denormalized for envelope consumers; integrity verification guarantees
+    /// this equals the successful artifact tag or failed execution tag.
+    pub block: BlockType,
     pub parent: ActId,
     pub references: BTreeSet<ActId>,
     pub input_hash: String,
@@ -158,6 +161,7 @@ impl Actum {
         let id = ActId(canonical_hash(&value));
         Self {
             id,
+            block: artifact.block(),
             parent,
             references,
             input_hash,
@@ -191,6 +195,7 @@ impl Actum {
         )));
         Self {
             id,
+            block,
             parent,
             references: BTreeSet::new(),
             input_hash,
@@ -202,12 +207,6 @@ impl Actum {
         }
     }
     pub fn block(&self) -> Option<BlockType> {
-        self.artifact
-            .as_ref()
-            .map(Artifact::block)
-            .or(match self.execution {
-                Execution::Failure { block, .. } => Some(block),
-                Execution::Success => None,
-            })
+        Some(self.block)
     }
 }

@@ -101,6 +101,57 @@ impl PipelineGraph {
             .collect())
     }
 
+    pub fn topological_layers(&self) -> Result<Vec<Vec<PipelineGraphNode>>, super::EngineError> {
+        let ordered = self.topological_nodes()?;
+        let mut depths = BTreeMap::<String, usize>::new();
+        let mut layers = Vec::<Vec<PipelineGraphNode>>::new();
+        for node in ordered {
+            let depth = node
+                .after
+                .iter()
+                .filter_map(|id| depths.get(id))
+                .max()
+                .map_or(0, |depth| depth + 1);
+            if layers.len() == depth {
+                layers.push(Vec::new());
+            }
+            depths.insert(node.id.clone(), depth);
+            layers[depth].push(node);
+        }
+        Ok(layers)
+    }
+
+    pub fn validate_contracts(
+        &self,
+        budget: &super::Budget,
+        max_retries: usize,
+    ) -> Result<(), super::EngineError> {
+        let mut paths = BTreeMap::<String, Vec<PipelineNode>>::new();
+        for node in self.topological_nodes()? {
+            if node.after.len() > 1 {
+                return Err(super::EngineError::InvalidPipelineGraph(
+                    "divergent dependencies require an explicit aggregate or merge".into(),
+                ));
+            }
+            let mut path = node
+                .after
+                .iter()
+                .next()
+                .and_then(|id| paths.get(id))
+                .cloned()
+                .unwrap_or_default();
+            path.push(node.node.clone());
+            ExecutablePipeline {
+                nodes: path.clone(),
+                budget: budget.clone(),
+                max_retries,
+            }
+            .validate()?;
+            paths.insert(node.id, path);
+        }
+        Ok(())
+    }
+
     fn is_linear_chain(&self) -> bool {
         if self.nodes.is_empty() {
             return false;
@@ -276,7 +327,18 @@ impl ExecutablePipeline {
                 BlockType::Hypothesis => p.hypothesis = true,
                 BlockType::Claim => p.claim = true,
                 BlockType::Assumption => p.assumption = true,
-                BlockType::Critique => p.critique = true,
+                BlockType::Critique => {
+                    // Fatal is a legal result, so no existing commitment is
+                    // guaranteed to survive this step.
+                    p.claim = false;
+                    p.hypothesis = false;
+                    p.assumption = false;
+                    p.critique = true;
+                }
+                BlockType::CounterExample => {
+                    p.claim = false;
+                    p.hypothesis = false;
+                }
                 BlockType::Test => p.pending_test = true,
                 BlockType::Evidence => {
                     p.evidence = true;
@@ -284,7 +346,11 @@ impl ExecutablePipeline {
                     // guaranteed to satisfy its precondition.
                     p.pending_test = false;
                 }
-                BlockType::Decision => p.decision = true,
+                BlockType::Decision => {
+                    p.claim = false;
+                    p.hypothesis = false;
+                    p.decision = true;
+                }
                 _ => {}
             }
         }
@@ -390,6 +456,11 @@ impl AdaptiveFanOut for FixedFanOut {
     }
 }
 
+pub struct PrefetchedProposal {
+    outcome: Result<StringProposal, acta_boundary::ProduceError>,
+    latency_ms: u64,
+}
+
 pub struct Scheduler<'a, S, P, C> {
     store: &'a mut S,
     session: &'a mut Session,
@@ -402,6 +473,7 @@ pub struct Scheduler<'a, S, P, C> {
     failed: u64,
     cost_micros: u64,
     composed_step: Option<ComposedStep>,
+    prefetched: BTreeMap<String, PrefetchedProposal>,
 }
 
 impl<'a, S, P, C> Scheduler<'a, S, P, C>
@@ -426,6 +498,7 @@ where
             failed: 0,
             cost_micros: 0,
             composed_step: None,
+            prefetched: BTreeMap::new(),
         }
     }
 
@@ -580,19 +653,25 @@ where
             let call_started = Instant::now();
             let mut call_cost = 0;
             let mut invoked = false;
+            let mut prefetched_latency = None;
             let proposal = if sample_index.is_none() {
                 if let Some(hit) = self.cache.get(&input_hash).await {
                     hit
                 } else {
                     invoked = true;
-                    match self
-                        .producer
-                        .propose_with_metadata(&prompt, sample_index)
-                        .await
-                    {
+                    let outcome = if let Some(prefetched) = self.prefetched.remove(&input_hash) {
+                        prefetched_latency = Some(prefetched.latency_ms);
+                        prefetched.outcome
+                    } else {
+                        self.producer
+                            .propose_with_metadata(&prompt, sample_index)
+                            .await
+                    };
+                    match outcome {
                         Ok(proposal) => proposal,
                         Err(error) => {
-                            let latency = call_started.elapsed().as_millis() as u64;
+                            let latency = prefetched_latency
+                                .unwrap_or_else(|| call_started.elapsed().as_millis() as u64);
                             let effect_cost = error.cost_micros();
                             let effect_tools = error.tool_calls();
                             self.charge(effect_cost);
@@ -653,7 +732,8 @@ where
                     }
                 }
             };
-            let call_latency = call_started.elapsed().as_millis() as u64;
+            let call_latency =
+                prefetched_latency.unwrap_or_else(|| call_started.elapsed().as_millis() as u64);
             if invoked {
                 call_cost = proposal.cost_micros;
                 self.charge(call_cost);
@@ -734,6 +814,49 @@ where
                 }
             }
         }
+    }
+
+    async fn prefetch_graph_blocks(
+        &mut self,
+        items: &[(ActId, BlockType)],
+    ) -> Result<(), super::EngineError> {
+        let mut tasks = Vec::new();
+        for (parent, block) in items {
+            let projection = acta_store::replay_checked(self.session, self.store, parent)
+                .map_err(|error| super::EngineError::System(error.to_string()))?;
+            let context = render_trace_budgeted(
+                self.store,
+                &projection,
+                parent,
+                *block,
+                self.producer.render_token_budget(),
+            );
+            let input_hash = self.input_hash(*block, &projection, None, &context);
+            if self.cache.get(&input_hash).await.is_some() {
+                continue;
+            }
+            let producer = Arc::clone(&self.producer);
+            let prompt = encode(&context);
+            let started = Instant::now();
+            tasks.push((
+                input_hash,
+                started,
+                tokio::spawn(async move { producer.propose_with_metadata(&prompt, None).await }),
+            ));
+        }
+        for (input_hash, started, task) in tasks {
+            let outcome = task
+                .await
+                .map_err(|error| super::EngineError::System(error.to_string()))?;
+            self.prefetched.insert(
+                input_hash,
+                PrefetchedProposal {
+                    outcome,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                },
+            );
+        }
+        Ok(())
     }
 
     async fn fan_out(
@@ -1618,6 +1741,7 @@ where
         self.session
             .verify_version()
             .map_err(super::EngineError::System)?;
+        graph.validate_contracts(budget, max_retries)?;
         self.initialize_accounting();
         let base = self
             .session
@@ -1626,66 +1750,73 @@ where
             .cloned()
             .unwrap_or_else(ActId::root);
         let mut tips = BTreeMap::<String, ActId>::new();
-        for graph_node in graph.topological_nodes()? {
-            let dependencies = graph_node
-                .after
-                .iter()
-                .map(|id| {
-                    tips.get(id).cloned().ok_or_else(|| {
+        for layer in graph.topological_layers()? {
+            let mut prepared = Vec::with_capacity(layer.len());
+            for graph_node in layer {
+                let parent = match graph_node.after.iter().next() {
+                    Some(id) => tips.get(id).cloned().ok_or_else(|| {
                         super::EngineError::InvalidPipelineGraph(format!(
                             "dependency {id} has no executed tip"
                         ))
-                    })
+                    })?,
+                    None => base.clone(),
+                };
+                prepared.push((graph_node, parent));
+            }
+            let prefetch = prepared
+                .iter()
+                .filter_map(|(node, parent)| match node.node {
+                    PipelineNode::Block(block) => Some((parent.clone(), block)),
+                    _ => None,
                 })
-                .collect::<Result<BTreeSet<_>, _>>()?;
-            let parent = match dependencies.len() {
-                0 => base.clone(),
-                1 => dependencies.iter().next().expect("one dependency").clone(),
-                _ => {
-                    return Err(super::EngineError::InvalidPipelineGraph(
-                        "divergent dependencies require an explicit aggregate or merge".into(),
-                    ))
-                }
-            };
-            let branch = format!("{branch_prefix}-{}", graph_node.id);
-            self.session.branch(&branch, parent.clone())?;
-            let actum = match graph_node.node {
-                PipelineNode::Block(block) => {
-                    self.propose_one(parent, block, None, 0, max_retries, budget)
-                        .await?
-                }
-                PipelineNode::FanOut {
-                    block,
-                    samples,
-                    strategy,
-                } => {
-                    self.fan_out(parent, (block, samples, strategy), max_retries, budget)
-                        .await?
-                        .0
-                }
-                PipelineNode::FanOutPipeline {
-                    nodes,
-                    samples,
-                    strategy,
-                } => {
-                    self.fan_out_pipeline(parent, nodes, samples, strategy, max_retries, budget)
-                        .await?
-                        .0
-                }
-                PipelineNode::SubPipeline(nodes) => {
-                    let pipeline = ExecutablePipeline {
+                .collect::<Vec<_>>();
+            self.gate(budget)?;
+            if self.successful + self.failed + prefetch.len() as u64 > budget.max_acta {
+                return Err(super::EngineError::BudgetExhausted);
+            }
+            self.prefetch_graph_blocks(&prefetch).await?;
+
+            for (graph_node, parent) in prepared {
+                let branch = format!("{branch_prefix}-{}", graph_node.id);
+                self.session.branch(&branch, parent.clone())?;
+                let actum = match graph_node.node {
+                    PipelineNode::Block(block) => {
+                        self.propose_one(parent, block, None, 0, max_retries, budget)
+                            .await?
+                    }
+                    PipelineNode::FanOut {
+                        block,
+                        samples,
+                        strategy,
+                    } => {
+                        self.fan_out(parent, (block, samples, strategy), max_retries, budget)
+                            .await?
+                            .0
+                    }
+                    PipelineNode::FanOutPipeline {
                         nodes,
-                        budget: budget.clone(),
-                        max_retries,
-                    };
-                    let composed = self.run_composed_step(parent, 0, &pipeline).await?;
-                    self.store.get(&composed.tip).cloned().ok_or_else(|| {
-                        super::EngineError::System("composed graph tip is missing".into())
-                    })?
-                }
-            };
-            acta_store::advance_branch(self.session, &branch, &actum);
-            tips.insert(graph_node.id, actum.id);
+                        samples,
+                        strategy,
+                    } => {
+                        self.fan_out_pipeline(parent, nodes, samples, strategy, max_retries, budget)
+                            .await?
+                            .0
+                    }
+                    PipelineNode::SubPipeline(nodes) => {
+                        let pipeline = ExecutablePipeline {
+                            nodes,
+                            budget: budget.clone(),
+                            max_retries,
+                        };
+                        let composed = self.run_composed_step(parent, 0, &pipeline).await?;
+                        self.store.get(&composed.tip).cloned().ok_or_else(|| {
+                            super::EngineError::System("composed graph tip is missing".into())
+                        })?
+                    }
+                };
+                acta_store::advance_branch(self.session, &branch, &actum);
+                tips.insert(graph_node.id, actum.id);
+            }
         }
         Ok(GraphRunReport { branches: tips })
     }
