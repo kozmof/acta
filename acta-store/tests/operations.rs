@@ -471,3 +471,38 @@ fn evaluation_reports_trace_stage_reference_and_branch_metrics() {
     assert_eq!(branches["successful"].trace.acta, 3);
     assert_eq!(branches["with_failure"].trace.acta, 4);
 }
+
+#[test]
+fn replay_rejects_session_ids_missing_from_store() {
+    let store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let phantom = Actum::success(
+        ActId::root(),
+        "phantom".into(),
+        Artifact::Thought(Thought {
+            text: "missing".into(),
+        }),
+        None,
+        Metadata::default(),
+        99,
+    );
+    session.record(&phantom);
+    session.branches.insert("main".into(), phantom.id.clone());
+    assert!(matches!(
+        replay_checked(&session, &store, &phantom.id),
+        Err(ReplayError::Integrity(_))
+    ));
+}
+
+#[test]
+fn replay_rejects_session_goal_root_mismatch() {
+    let store = MemoryStore::new();
+    let session = Session::new("goal");
+    let mut value = serde_json::to_value(session).unwrap();
+    value["goal"] = serde_json::Value::String("different".into());
+    let corrupted: Session = serde_json::from_value(value).unwrap();
+    assert!(matches!(
+        replay_checked(&corrupted, &store, &ActId::root()),
+        Err(ReplayError::Integrity(_))
+    ));
+}

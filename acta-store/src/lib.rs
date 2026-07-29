@@ -39,8 +39,13 @@ pub enum StoreError {
     MissingReference(ActId),
     #[error("superseded actum does not exist: {0}")]
     MissingSupersedes(ActId),
-    #[error("revision parent must equal the superseded actum parent: expected={expected}, actual={actual}")]
-    SupersedesParentMismatch { expected: ActId, actual: ActId },
+    #[error(
+        "superseded actum {superseded} is not an ancestor of revision parent {revision_parent}"
+    )]
+    SupersedesNotAncestor {
+        superseded: ActId,
+        revision_parent: ActId,
+    },
     #[error("revision block must match the superseded actum block: expected={expected:?}, actual={actual:?}")]
     SupersedesBlockMismatch {
         expected: BlockType,
@@ -171,16 +176,32 @@ impl MemoryStore {
             .acta
             .get(old_id)
             .ok_or_else(|| StoreError::MissingSupersedes(old_id.clone()))?;
-        if actum.parent != old.parent {
-            return Err(StoreError::SupersedesParentMismatch {
-                expected: old.parent.clone(),
-                actual: actum.parent.clone(),
-            });
-        }
         if actum.block_type() != old.block_type() {
             return Err(StoreError::SupersedesBlockMismatch {
                 expected: old.block_type(),
                 actual: actum.block_type(),
+            });
+        }
+        let mut cursor = actum.parent.clone();
+        let mut found = false;
+        while cursor != ActId::root() {
+            if cursor == *old_id {
+                found = true;
+                break;
+            }
+            let Some(parent) = self
+                .acta
+                .get(&cursor)
+                .map(|candidate| candidate.parent.clone())
+            else {
+                break;
+            };
+            cursor = parent;
+        }
+        if !found {
+            return Err(StoreError::SupersedesNotAncestor {
+                superseded: old_id.clone(),
+                revision_parent: actum.parent.clone(),
             });
         }
         Ok(())

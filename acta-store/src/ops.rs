@@ -42,8 +42,73 @@ pub enum ReplayError {
     UnknownBranch(String),
     #[error("apply version mismatch: trace={trace}, runtime={runtime}")]
     Version { trace: String, runtime: String },
+    #[error("invalid persisted session: {0}")]
+    Integrity(String),
     #[error(transparent)]
     Fold(#[from] FoldError),
+}
+
+pub fn verify_session<V: TraceView>(session: &Session, view: &V) -> Result<(), ReplayError> {
+    if session.goal != session.root().goal() {
+        return Err(ReplayError::Integrity(
+            "session goal differs from root projection goal".into(),
+        ));
+    }
+    for id in &session.acta {
+        let Some(actum) = view.get(id) else {
+            return Err(ReplayError::Integrity(format!(
+                "session actum {id} is missing from the trace"
+            )));
+        };
+        if actum.parent != ActId::root() && !session.acta.contains(&actum.parent) {
+            return Err(ReplayError::Integrity(format!(
+                "session actum {id} has an external parent {}",
+                actum.parent
+            )));
+        }
+        if let Some(reference) = actum
+            .references
+            .iter()
+            .find(|reference| !session.acta.contains(*reference))
+        {
+            return Err(ReplayError::Integrity(format!(
+                "session actum {id} has an external reference {reference}"
+            )));
+        }
+    }
+    for (name, position) in &session.branches {
+        if position != &ActId::root() && !session.acta.contains(position) {
+            return Err(ReplayError::Integrity(format!(
+                "branch {name} points outside the session: {position}"
+            )));
+        }
+    }
+    for position in &session.frontier {
+        if position != &ActId::root() && !session.acta.contains(position) {
+            return Err(ReplayError::Integrity(format!(
+                "frontier points outside the session: {position}"
+            )));
+        }
+    }
+    for (position, snapshot) in &session.snapshots {
+        if &snapshot.at != position {
+            return Err(ReplayError::Integrity(format!(
+                "snapshot key {position} differs from its position {}",
+                snapshot.at
+            )));
+        }
+        if position != &ActId::root() && !session.acta.contains(position) {
+            return Err(ReplayError::Integrity(format!(
+                "snapshot points outside the session: {position}"
+            )));
+        }
+        if !snapshot.verify(view, session.root())? {
+            return Err(ReplayError::Integrity(format!(
+                "snapshot does not verify at {position}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub fn replay_checked<V: TraceView>(
@@ -57,6 +122,12 @@ pub fn replay_checked<V: TraceView>(
             trace: session.apply_version.clone(),
             runtime,
         });
+    }
+    verify_session(session, view)?;
+    if tip != &ActId::root() && !session.acta.contains(tip) {
+        return Err(ReplayError::Integrity(format!(
+            "replay tip is outside the session: {tip}"
+        )));
     }
     Ok(project(view, session.root(), tip)?)
 }

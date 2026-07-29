@@ -904,6 +904,10 @@ impl StringPropose for ConcurrentGraphProducer {
                 premise: "p".into(),
                 scope: "s".into(),
             }),
+            BlockType::Claim => Artifact::Claim(Claim {
+                statement: "c".into(),
+                refuted_by: "counter".into(),
+            }),
             other => return Err(ProduceError::Other(format!("unexpected {other:?}"))),
         };
         Ok(serde_json::to_string(&artifact).unwrap())
@@ -938,4 +942,39 @@ async fn independent_graph_block_calls_overlap() {
         .await
         .unwrap();
     assert!(producer.max_active.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test]
+async fn non_commuting_graph_block_calls_are_barriers() {
+    let producer = Arc::new(ConcurrentGraphProducer {
+        active: AtomicUsize::new(0),
+        max_active: AtomicUsize::new(0),
+    });
+    let graph = PipelineGraph {
+        nodes: vec![
+            PipelineGraphNode {
+                id: "thought".into(),
+                node: PipelineNode::Block(BlockType::Thought),
+                after: std::collections::BTreeSet::new(),
+            },
+            PipelineGraphNode {
+                id: "claim-a".into(),
+                node: PipelineNode::Block(BlockType::Claim),
+                after: std::collections::BTreeSet::from(["thought".into()]),
+            },
+            PipelineGraphNode {
+                id: "claim-b".into(),
+                node: PipelineNode::Block(BlockType::Claim),
+                after: std::collections::BTreeSet::from(["thought".into()]),
+            },
+        ],
+    };
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .run_graph("main", &graph, &budget(), 0)
+        .await
+        .unwrap();
+    assert_eq!(producer.max_active.load(Ordering::SeqCst), 1);
 }

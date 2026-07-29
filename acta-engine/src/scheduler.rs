@@ -1766,7 +1766,7 @@ where
             let prefetch = prepared
                 .iter()
                 .filter_map(|(node, parent)| match node.node {
-                    PipelineNode::Block(block) => Some((parent.clone(), block)),
+                    PipelineNode::Block(block) if block.commutes() => Some((parent.clone(), block)),
                     _ => None,
                 })
                 .collect::<Vec<_>>();

@@ -49,7 +49,7 @@ fn branches_refold_without_leaking() {
 }
 
 #[test]
-fn store_requires_same_fiber_branching_revisions() {
+fn store_requires_same_fiber_ancestor_revisions() {
     let mut store = MemoryStore::new();
     let old = Actum::success(
         ActId::root(),
@@ -60,10 +60,21 @@ fn store_requires_same_fiber_branching_revisions() {
         10,
     );
     store.append(old.clone()).unwrap();
+    let intermediate = Actum::success(
+        old.id.clone(),
+        "intermediate".into(),
+        Artifact::Thought(Thought {
+            text: "between".into(),
+        }),
+        None,
+        Metadata::default(),
+        11,
+    );
+    store.append(intermediate.clone()).unwrap();
 
-    for (timestamp, text) in [(11, "left"), (12, "right")] {
+    for (timestamp, text) in [(12, "left"), (13, "right")] {
         let revision = Actum::success(
-            ActId::root(),
+            intermediate.id.clone(),
             format!("revision-{text}"),
             Artifact::Thought(Thought { text: text.into() }),
             Some(old.id.clone()),
@@ -74,7 +85,7 @@ fn store_requires_same_fiber_branching_revisions() {
     }
 
     let wrong_block = Actum::success(
-        ActId::root(),
+        intermediate.id.clone(),
         "wrong-block".into(),
         Artifact::Assumption(Assumption {
             premise: "p".into(),
@@ -82,7 +93,7 @@ fn store_requires_same_fiber_branching_revisions() {
         }),
         Some(old.id.clone()),
         Metadata::default(),
-        13,
+        14,
     );
     assert!(matches!(
         store.append(wrong_block),
@@ -95,24 +106,35 @@ fn store_requires_same_fiber_branching_revisions() {
         Artifact::Thought(Thought { text: "new".into() }),
         Some(ActId("unknown".into())),
         Metadata::default(),
-        14,
+        15,
     );
     assert!(matches!(
         store.append(missing),
         Err(StoreError::MissingSupersedes(_))
     ));
 
+    let unrelated = Actum::success(
+        ActId::root(),
+        "unrelated".into(),
+        Artifact::Thought(Thought {
+            text: "other branch".into(),
+        }),
+        None,
+        Metadata::default(),
+        16,
+    );
+    store.append(unrelated.clone()).unwrap();
     let wrong_position = Actum::success(
-        old.id.clone(),
+        unrelated.id,
         "wrong-position".into(),
         Artifact::Thought(Thought { text: "new".into() }),
         Some(old.id),
         Metadata::default(),
-        15,
+        17,
     );
     assert!(matches!(
         store.append(wrong_position),
-        Err(StoreError::SupersedesParentMismatch { .. })
+        Err(StoreError::SupersedesNotAncestor { .. })
     ));
 }
 
