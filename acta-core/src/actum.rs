@@ -44,6 +44,11 @@ pub struct StageVersions {
     pub validate: String,
 }
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+pub struct ProposalInputProof {
+    pub context_digest: String,
+    pub sample_index: Option<usize>,
+}
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub struct ToolCall {
     pub name: String,
     pub input: String,
@@ -64,6 +69,8 @@ pub struct Metadata {
     pub sampling: Option<String>,
     pub stages: StageVersions,
     pub token_budget: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal_input: Option<ProposalInputProof>,
     pub raw_rejected: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composed_step: Option<ComposedStep>,
@@ -87,6 +94,7 @@ impl Default for Metadata {
                 validate: crate::VALIDATE_VERSION.into(),
             },
             token_budget: Some(0),
+            proposal_input: None,
             raw_rejected: None,
             composed_step: None,
             retry_count: 0,

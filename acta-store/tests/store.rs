@@ -311,3 +311,37 @@ fn store_rejects_unknown_parse_and_serialize_versions() {
         Err(StoreError::RenderPolicy(_))
     ));
 }
+
+#[test]
+fn store_verifies_recorded_proposal_input_hash() {
+    let projection = Projection::default();
+    let context = acta_boundary::render_trace_budgeted(
+        &MemoryStore::new(),
+        &projection,
+        &ActId::root(),
+        BlockType::Thought,
+        0,
+    );
+    let mut metadata = Metadata {
+        producer: ProducerKind::Mock,
+        ..Metadata::default()
+    };
+    metadata.proposal_input = Some(ProposalInputProof {
+        context_digest: canonical_hash(&context),
+        sample_index: None,
+    });
+    let actum = Actum::success(
+        ActId::root(),
+        "forged-input-hash".into(),
+        Artifact::Thought(Thought {
+            text: "note".into(),
+        }),
+        None,
+        metadata,
+        50,
+    );
+    assert!(matches!(
+        MemoryStore::new().append(actum),
+        Err(StoreError::InputHashMismatch)
+    ));
+}

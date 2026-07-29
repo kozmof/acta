@@ -108,12 +108,15 @@ pub fn apply_actum(projection: &Projection, actum: &Actum) -> Projection {
         return projection.clone();
     };
     let mut p = apply(projection, &actum.id, artifact);
+    // `project` omits a superseded ancestor before folding this replacement.
+    // Keep the marker here because it is an effect of the replacement envelope.
     if let Some(old) = &actum.supersedes {
         remove_artifact(&mut p, old);
         p.closed.get_mut().superseded.insert(old.clone());
     }
     p
 }
+
 fn remove_artifact(p: &mut Projection, id: &ActId) {
     remove_commitment(p, id);
     p.active.get_mut().evidence.remove(id);

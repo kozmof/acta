@@ -550,3 +550,76 @@ fn replay_rejects_noncanonical_root_projection() {
         Err(ReplayError::Integrity(_))
     ));
 }
+
+#[test]
+fn decision_revision_replaces_prior_structural_effects() {
+    let mut store = MemoryStore::with_root(Projection::new("goal"));
+    let claim = claim(ActId::root(), "claim");
+    store.append(claim.clone()).unwrap();
+    let old = Actum::success(
+        claim.id.clone(),
+        "old-decision".into(),
+        Artifact::Decision(Decision {
+            question: "q".into(),
+            choice: "old".into(),
+            rationale: "old rationale".into(),
+            resolves: vec![claim.id.clone()],
+            route: Route::Continue,
+        }),
+        None,
+        Metadata::default(),
+        1,
+    );
+    store.append(old.clone()).unwrap();
+    let replacement = Actum::success(
+        old.id.clone(),
+        "new-decision".into(),
+        Artifact::Decision(Decision {
+            question: "q".into(),
+            choice: "new".into(),
+            rationale: "new rationale".into(),
+            resolves: vec![claim.id.clone()],
+            route: Route::Halt,
+        }),
+        Some(old.id.clone()),
+        Metadata::default(),
+        2,
+    );
+    store.append(replacement.clone()).unwrap();
+
+    let projected = project(&store, &Projection::new("goal"), &replacement.id).unwrap();
+    assert!(!projected.active.decisions.contains_key(&old.id));
+    assert!(projected.active.decisions.contains_key(&replacement.id));
+    assert!(projected.closed.resolved.contains(&claim.id));
+    assert_eq!(projected.control.route, Some(Route::Halt));
+}
+
+#[test]
+fn jsonl_historical_load_does_not_require_current_boundary_versions() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("historical.jsonl");
+    let mut metadata = Metadata::default();
+    metadata.stages.render = "render-v-old".into();
+    metadata.stages.serialize = "serialize-v-old".into();
+    metadata.stages.parse = "parse-v-old".into();
+    metadata.stages.validate = "validate-v-old".into();
+    let actum = Actum::success(
+        ActId::root(),
+        "historical".into(),
+        Artifact::Thought(Thought {
+            text: "kept".into(),
+        }),
+        None,
+        metadata,
+        3,
+    );
+    std::fs::write(
+        &path,
+        format!("{}\n", serde_json::to_string(&actum).unwrap()),
+    )
+    .unwrap();
+
+    let loaded = JsonlStore::open(&path).unwrap();
+    let projected = project(&loaded, &Projection::new("goal"), &actum.id).unwrap();
+    assert_eq!(projected.control.pipeline_position, 1);
+}

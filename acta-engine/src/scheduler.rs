@@ -596,6 +596,7 @@ where
             model: Some(self.producer.producer_identity()),
             sampling: Some(self.producer.sampling_parameters()),
             token_budget: Some(self.producer.render_token_budget()),
+            proposal_input: None,
             stages: StageVersions {
                 render: RENDER_POLICY_VERSION.into(),
                 serialize: SERIALIZE_TEMPLATE_VERSION.into(),
@@ -609,6 +610,30 @@ where
             latency_ms,
             tool_calls,
         }
+    }
+
+    fn proposal_metadata(
+        &self,
+        context: &Context,
+        sample_index: Option<usize>,
+        raw_rejected: Option<String>,
+        retry_count: u64,
+        cost_micros: u64,
+        latency_ms: u64,
+        tool_calls: Vec<ToolCall>,
+    ) -> Metadata {
+        let mut metadata = self.metadata(
+            raw_rejected,
+            retry_count,
+            cost_micros,
+            latency_ms,
+            tool_calls,
+        );
+        metadata.proposal_input = Some(ProposalInputProof {
+            context_digest: canonical_hash(context),
+            sample_index,
+        });
+        metadata
     }
 
     fn record_failure(
@@ -685,7 +710,9 @@ where
                                 input_hash,
                                 block,
                                 reject,
-                                self.metadata(
+                                self.proposal_metadata(
+                                    &context,
+                                    sample_index,
                                     None,
                                     attempts as u64,
                                     effect_cost,
@@ -720,7 +747,9 @@ where
                             input_hash,
                             block,
                             reject,
-                            self.metadata(
+                            self.proposal_metadata(
+                                &context,
+                                sample_index,
                                 None,
                                 attempts as u64,
                                 effect_cost,
@@ -743,7 +772,9 @@ where
                         input_hash,
                         block,
                         reject,
-                        self.metadata(
+                        self.proposal_metadata(
+                            &context,
+                            sample_index,
                             Some(proposal.raw),
                             attempts as u64,
                             call_cost,
@@ -775,7 +806,9 @@ where
                         input_hash,
                         artifact,
                         None,
-                        self.metadata(
+                        self.proposal_metadata(
+                            &context,
+                            sample_index,
                             None,
                             attempts as u64,
                             call_cost,
@@ -795,7 +828,9 @@ where
                         input_hash,
                         block,
                         reject.clone(),
-                        self.metadata(
+                        self.proposal_metadata(
+                            &context,
+                            sample_index,
                             Some(proposal.raw),
                             attempts as u64,
                             call_cost,
@@ -919,7 +954,9 @@ where
                         input_hash,
                         block,
                         reject,
-                        self.metadata(
+                        self.proposal_metadata(
+                            &context,
+                            Some(sample_index),
                             None,
                             0,
                             effect_cost,
@@ -943,7 +980,9 @@ where
                         input_hash,
                         block,
                         reject,
-                        self.metadata(
+                        self.proposal_metadata(
+                            &context,
+                            Some(sample_index),
                             None,
                             0,
                             0,
@@ -966,7 +1005,9 @@ where
                     input_hash,
                     block,
                     reject,
-                    self.metadata(
+                    self.proposal_metadata(
+                        &context,
+                        Some(sample_index),
                         Some(proposal.raw),
                         0,
                         call_cost,
@@ -995,7 +1036,15 @@ where
                         input_hash,
                         artifact.clone(),
                         None,
-                        self.metadata(None, 0, call_cost, call_latency, proposal.tool_calls),
+                        self.proposal_metadata(
+                            &context,
+                            Some(sample_index),
+                            None,
+                            0,
+                            call_cost,
+                            call_latency,
+                            proposal.tool_calls,
+                        ),
                         now_ms(),
                     );
                     self.store.append(actum.clone())?;
@@ -1009,7 +1058,9 @@ where
                         input_hash,
                         block,
                         reject.clone(),
-                        self.metadata(
+                        self.proposal_metadata(
+                            &context,
+                            Some(sample_index),
                             Some(proposal.raw),
                             0,
                             call_cost,

@@ -55,6 +55,8 @@ pub enum StoreError {
     RootImmutable,
     #[error("unknown session position: {0}")]
     UnknownPosition(ActId),
+    #[error("proposal input hash does not match its recorded projection/context identity")]
+    InputHashMismatch,
 }
 pub trait ActaStore: TraceView + ValidationView {
     fn append(&mut self, actum: Actum) -> Result<(), StoreError>;
@@ -129,8 +131,46 @@ impl MemoryStore {
                 return Err(StoreError::MissingReference(reference.clone()));
             }
         }
+        if matches!(
+            actum.metadata.producer,
+            ProducerKind::Llm | ProducerKind::Mock
+        ) && actum.block_type() != BlockType::Aggregate
+            && actum.metadata.proposal_input.is_none()
+        {
+            return Err(StoreError::Metadata(
+                "model proposal is missing its input-hash proof".into(),
+            ));
+        }
+        if actum.artifact.is_none() {
+            if let Some(proof) = &actum.metadata.proposal_input {
+                let projection = self
+                    .projection_for_candidate(actum)
+                    .map_err(|_| StoreError::MissingParent(actum.parent.clone()))?;
+                let context = acta_boundary::render_trace_versioned(
+                    self,
+                    &projection,
+                    &actum.parent,
+                    actum.block_type(),
+                    &actum.metadata.stages.render,
+                    token_budget,
+                )
+                .map_err(|error| StoreError::RenderPolicy(error.0))?;
+                let context_digest = canonical_hash(&context);
+                if context_digest != proof.context_digest
+                    || proposal_input_hash(
+                        actum.block_type(),
+                        &projection,
+                        &actum.metadata,
+                        &(proof.sample_index, &proof.context_digest),
+                    ) != actum.input_hash
+                {
+                    return Err(StoreError::InputHashMismatch);
+                }
+            }
+        }
         if let Some(artifact) = &actum.artifact {
-            let projection = project(self, &self.root, &actum.parent)
+            let projection = self
+                .projection_for_candidate(actum)
                 .map_err(|_| StoreError::MissingParent(actum.parent.clone()))?;
             let mut context = acta_boundary::render_trace_versioned(
                 self,
@@ -141,6 +181,19 @@ impl MemoryStore {
                 token_budget,
             )
             .map_err(|error| StoreError::RenderPolicy(error.0))?;
+            if let Some(proof) = &actum.metadata.proposal_input {
+                let context_digest = canonical_hash(&context);
+                if context_digest != proof.context_digest
+                    || proposal_input_hash(
+                        artifact.block(),
+                        &projection,
+                        &actum.metadata,
+                        &(proof.sample_index, &proof.context_digest),
+                    ) != actum.input_hash
+                {
+                    return Err(StoreError::InputHashMismatch);
+                }
+            }
             if let Artifact::Aggregate(aggregate) = artifact {
                 context
                     .material
@@ -167,6 +220,37 @@ impl MemoryStore {
             )?;
         }
         self.validate_supersedes(actum)
+    }
+    fn projection_for_candidate(&self, actum: &Actum) -> Result<Projection, FoldError> {
+        let path = parent_path(self, &actum.parent)?;
+        let mut superseded: BTreeSet<_> = path
+            .iter()
+            .filter_map(|ancestor| ancestor.supersedes.clone())
+            .collect();
+        superseded.extend(actum.supersedes.iter().cloned());
+        Ok(path
+            .into_iter()
+            .filter(|ancestor| !superseded.contains(&ancestor.id))
+            .fold(self.root.clone(), |projection, ancestor| {
+                apply_actum(&projection, ancestor)
+            }))
+    }
+    fn append_historical(&mut self, actum: Actum) -> Result<(), StoreError> {
+        verify_actum(&actum)?;
+        if self.acta.contains_key(&actum.id) {
+            return Err(StoreError::Duplicate(actum.id.clone()));
+        }
+        if actum.parent != ActId::root() && !self.acta.contains_key(&actum.parent) {
+            return Err(StoreError::MissingParent(actum.parent.clone()));
+        }
+        for reference in &actum.references {
+            if reference != &ActId::root() && !self.acta.contains_key(reference) {
+                return Err(StoreError::MissingReference(reference.clone()));
+            }
+        }
+        self.validate_supersedes(&actum)?;
+        self.acta.insert(actum.id.clone(), actum);
+        Ok(())
     }
     fn validate_supersedes(&self, actum: &Actum) -> Result<(), StoreError> {
         let Some(old_id) = &actum.supersedes else {
@@ -277,7 +361,7 @@ impl JsonlStore {
             for line in BufReader::new(File::open(&path)?).lines() {
                 let line = line?;
                 if !line.trim().is_empty() {
-                    memory.append(serde_json::from_str(&line)?)?;
+                    memory.append_historical(serde_json::from_str(&line)?)?;
                 }
             }
         }

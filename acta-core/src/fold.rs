@@ -39,8 +39,14 @@ pub fn project<V: TraceView>(
     root: &Projection,
     tip: &ActId,
 ) -> Result<Projection, FoldError> {
-    Ok(parent_path(view, tip)?
+    let path = parent_path(view, tip)?;
+    let superseded: BTreeSet<_> = path
         .iter()
+        .filter_map(|actum| actum.supersedes.clone())
+        .collect();
+    Ok(path
+        .iter()
+        .filter(|actum| !superseded.contains(&actum.id))
         .fold(root.clone(), |p, a| apply_actum(&p, a)))
 }
 pub fn project_at<V: TraceView>(
@@ -49,9 +55,14 @@ pub fn project_at<V: TraceView>(
     tip: &ActId,
     k: usize,
 ) -> Result<Projection, FoldError> {
-    Ok(parent_path(view, tip)?
+    let prefix: Vec<_> = parent_path(view, tip)?.into_iter().take(k).collect();
+    let superseded: BTreeSet<_> = prefix
         .iter()
-        .take(k)
+        .filter_map(|actum| actum.supersedes.clone())
+        .collect();
+    Ok(prefix
+        .into_iter()
+        .filter(|actum| !superseded.contains(&actum.id))
         .fold(root.clone(), |p, a| apply_actum(&p, a)))
 }
 pub fn structural_cone<V: TraceView>(view: &V, all: &[ActId], target: &ActId) -> BTreeSet<ActId> {
@@ -76,9 +87,14 @@ pub fn project_ablated<V: TraceView>(
     tip: &ActId,
     cone: &BTreeSet<ActId>,
 ) -> Result<Projection, FoldError> {
-    Ok(parent_path(view, tip)?
+    let path = parent_path(view, tip)?;
+    let superseded: BTreeSet<_> = path
         .iter()
-        .filter(|a| !cone.contains(&a.id))
+        .filter_map(|actum| actum.supersedes.clone())
+        .collect();
+    Ok(path
+        .iter()
+        .filter(|a| !cone.contains(&a.id) && !superseded.contains(&a.id))
         .fold(root.clone(), |p, a| apply_actum(&p, a)))
 }
 pub fn vote_winner(distribution: &BTreeMap<ActId, String>) -> Option<&str> {
