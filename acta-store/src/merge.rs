@@ -1,7 +1,7 @@
 use crate::ActaStore;
 use acta_core::{
-    apply_actum, parent_path, proposal_input_hash, validate, ActId, Actum, BlockType, Context,
-    Exhibit, ExhibitRole, FoldError, Metadata, Move, ProducerKind, Projection, Reject,
+    apply_actum, parent_path, proposal_input_hash, validate, ActId, Actum, BlockType, Exhibit,
+    ExhibitRole, FoldError, Metadata, ProducerKind, Projection, Reject,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -50,43 +50,24 @@ pub fn rebase<S: ActaStore>(
     let mut parent = onto_tip.clone();
     for actum in &suffix[start..] {
         if let Some(artifact) = &actum.artifact {
-            let material = onto
-                .material
-                .iter()
-                .map(|(id, value)| Exhibit {
-                    id: id.clone(),
-                    block: value.block(),
-                    content: serde_json::to_string(value).expect("artifact serialization"),
-                    role: ExhibitRole::TargetCandidate,
-                })
-                .chain(
-                    matches!(artifact, acta_core::Artifact::Aggregate(_))
-                        .then(|| artifact.references())
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|id| {
-                            store
-                                .get(&id)
-                                .and_then(|a| a.artifact.as_ref())
-                                .map(|value| Exhibit {
-                                    id,
-                                    block: value.block(),
-                                    content: serde_json::to_string(value)
-                                        .expect("artifact serialization"),
-                                    role: ExhibitRole::TargetCandidate,
-                                })
-                        }),
-                )
-                .collect();
-            let context = Context {
-                goal: onto.goal.clone(),
-                move_: Move {
-                    block: artifact.block(),
-                    instruction: "rebase validation".into(),
-                },
-                material,
-                obligations: serde_json::Value::Null,
-            };
+            let mut context = acta_boundary::render_active(&onto, artifact.block());
+            context.move_.instruction = "rebase validation".into();
+            if let acta_core::Artifact::Aggregate(value) = artifact {
+                context
+                    .material
+                    .extend(value.siblings.iter().filter_map(|id| {
+                        store
+                            .get(id)
+                            .and_then(|a| a.artifact.as_ref())
+                            .map(|artifact| Exhibit {
+                                id: id.clone(),
+                                block: artifact.block(),
+                                content: serde_json::to_string(artifact)
+                                    .expect("artifact serialization"),
+                                role: ExhibitRole::TargetCandidate,
+                            })
+                    }));
+            }
             validate(artifact, artifact.block(), &context, &onto, store, &parent).map_err(
                 |source| MergeError::Invalid {
                     actum: actum.id.clone(),
@@ -173,24 +154,8 @@ pub fn merge_commuting_suffix<S: ActaStore>(
     let mut parent = onto_tip.clone();
     let mut committed = Vec::with_capacity(artifacts.len());
     for (source_id, artifact) in artifacts {
-        let context = Context {
-            goal: projection.goal.clone(),
-            move_: Move {
-                block: artifact.block(),
-                instruction: "commuting merge validation".into(),
-            },
-            material: projection
-                .material
-                .iter()
-                .map(|(id, value)| Exhibit {
-                    id: id.clone(),
-                    block: value.block(),
-                    content: serde_json::to_string(value).expect("artifact serialization"),
-                    role: ExhibitRole::TargetCandidate,
-                })
-                .collect(),
-            obligations: serde_json::Value::Null,
-        };
+        let mut context = acta_boundary::render_active(&projection, artifact.block());
+        context.move_.instruction = "commuting merge validation".into();
         validate(
             &artifact,
             artifact.block(),

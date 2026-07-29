@@ -62,8 +62,8 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
         }
         Artifact::Aggregate(x) => {
             p = apply(&p, id, &x.result);
+            advance_pipeline = p.control.pipeline_position != projection.control.pipeline_position;
             p.control.pipeline_position = projection.control.pipeline_position;
-            p.control.budget_remaining = projection.control.budget_remaining;
             p.aggregations.insert(id.clone(), artifact.clone());
         }
         Artifact::Output(x) => {
@@ -71,14 +71,8 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
             p.completable = true;
         }
     }
-    // Delegation controls projection effects, but never changes the outer
-    // actum's reference type.
-    p.material.insert(id.clone(), artifact.clone());
     if advance_pipeline {
         p.control.pipeline_position += 1;
-    }
-    if let Some(remaining) = p.control.budget_remaining.as_mut() {
-        *remaining = remaining.saturating_sub(1);
     }
     p
 }

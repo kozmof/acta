@@ -1,5 +1,5 @@
 use acta_boundary::{
-    aggregate_rank, aggregate_union, aggregate_vote, encode, parse_raw, render_active_budgeted,
+    aggregate_rank, aggregate_union, aggregate_vote, encode, parse_raw, render_trace_budgeted,
     StringProposal, StringPropose, PARSE_VERSION, RENDER_POLICY_VERSION,
     SERIALIZE_TEMPLATE_VERSION, VALIDATE_VERSION,
 };
@@ -71,6 +71,7 @@ impl PipelineGraph {
         }
         let mut emitted = BTreeSet::new();
         let mut output = Vec::with_capacity(self.nodes.len());
+        let mut ordered_ids = Vec::with_capacity(self.nodes.len());
         while output.len() < self.nodes.len() {
             let next = self
                 .nodes
@@ -83,7 +84,20 @@ impl PipelineGraph {
                 ));
             };
             emitted.insert(next.id.clone());
+            ordered_ids.push(next.id.clone());
             output.push(next.node.clone());
+        }
+        for pair in ordered_ids.windows(2) {
+            let node = self
+                .nodes
+                .iter()
+                .find(|node| node.id == pair[1])
+                .expect("known node");
+            if !node.after.contains(&pair[0]) {
+                return Err(super::EngineError::InvalidPipelineGraph(
+                    "independent DAG nodes require branch-aware execution".into(),
+                ));
+            }
         }
         Ok(output)
     }
@@ -302,6 +316,7 @@ where
     C: ProposeCache,
 {
     pub fn new(store: &'a mut S, session: &'a mut Session, producer: Arc<P>, cache: &'a C) -> Self {
+        store.set_root_projection(session.root.clone());
         Self {
             store,
             session,
@@ -363,12 +378,13 @@ where
         block: BlockType,
         projection: &Projection,
         sample_index: Option<usize>,
+        context: &Context,
     ) -> String {
         proposal_input_hash(
             block,
             projection,
             &self.metadata(None, 0, 0, 0, vec![]),
-            &sample_index,
+            &(sample_index, canonical_hash(context)),
         )
     }
 
@@ -430,10 +446,15 @@ where
             self.gate(budget)?;
             let projection = acta_store::replay_checked(self.session, self.store, &parent)
                 .map_err(|error| super::EngineError::System(error.to_string()))?;
-            let context =
-                render_active_budgeted(&projection, block, self.producer.render_token_budget());
+            let context = render_trace_budgeted(
+                self.store,
+                &projection,
+                &parent,
+                block,
+                self.producer.render_token_budget(),
+            );
             let prompt = encode(&context);
-            let input_hash = self.input_hash(block, &projection, sample_index);
+            let input_hash = self.input_hash(block, &projection, sample_index, &context);
             let call_started = Instant::now();
             let mut call_cost = 0;
             let mut invoked = false;
@@ -610,8 +631,13 @@ where
         }
         let projection = acta_store::replay_checked(self.session, self.store, &parent)
             .map_err(|error| super::EngineError::System(error.to_string()))?;
-        let context =
-            render_active_budgeted(&projection, block, self.producer.render_token_budget());
+        let context = render_trace_budgeted(
+            self.store,
+            &projection,
+            &parent,
+            block,
+            self.producer.render_token_budget(),
+        );
         let prompt = encode(&context);
         let fanout_started = Instant::now();
         let mut tasks = Vec::with_capacity(samples);
@@ -631,7 +657,7 @@ where
         let mut siblings = Vec::with_capacity(samples);
         let mut terminal_error = None;
         for (sample_index, outcome) in outcomes {
-            let input_hash = self.input_hash(block, &projection, Some(sample_index));
+            let input_hash = self.input_hash(block, &projection, Some(sample_index), &context);
             let proposal = match outcome {
                 Ok(Ok(proposal)) => proposal,
                 Ok(Err(error)) => {
@@ -1124,9 +1150,6 @@ where
     ) -> Result<RunReport, super::EngineError> {
         pipeline.validate()?;
         self.started = Instant::now();
-        if self.session.root.control.budget_remaining.is_none() {
-            self.session.root.control.budget_remaining = Some(pipeline.budget.max_acta);
-        }
         self.session
             .verify_version()
             .map_err(super::EngineError::System)?;

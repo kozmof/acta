@@ -1,4 +1,4 @@
-use acta_boundary::{human_artifact, render_active};
+use acta_boundary::{human_artifact, render_trace_budgeted};
 use acta_core::{proposal_input_hash, ActId, Actum, BlockType, ProducerKind};
 use acta_store::{append_to_branch, replay_checked, ActaStore, Session};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,7 +17,7 @@ pub fn inject_human<S: ActaStore>(
         .unwrap_or_else(ActId::root);
     let projection = replay_checked(session, store, &parent)
         .map_err(|error| super::EngineError::System(error.to_string()))?;
-    let context = render_active(&projection, block);
+    let context = render_trace_budgeted(store, &projection, &parent, block, 0);
     let (artifact, mut metadata) =
         human_artifact(raw, block, &context, &projection, store, &parent)?;
     metadata.producer = ProducerKind::Human;

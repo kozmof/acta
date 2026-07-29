@@ -22,7 +22,6 @@ pub struct Closed {
 pub struct Control {
     pub pipeline_position: usize,
     pub iteration_counters: OrdMap<String, u64>,
-    pub budget_remaining: Option<u64>,
     pub route: Option<Route>,
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -36,7 +35,6 @@ pub struct Projection {
     pub aggregations: OrdMap<ActId, Artifact>,
     pub outputs: OrdMap<ActId, String>,
     pub completable: bool,
-    pub material: OrdMap<ActId, Artifact>,
     pub control: Control,
 }
 impl Projection {

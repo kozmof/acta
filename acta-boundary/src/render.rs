@@ -1,5 +1,8 @@
 use crate::{instruction, obligations};
-use acta_core::{Artifact, BlockType, Context, Exhibit, ExhibitRole, Move, Projection};
+use acta_core::{
+    parent_path, ActId, Artifact, BlockType, Context, Exhibit, ExhibitRole, Move, Projection,
+    TraceView,
+};
 use std::collections::BTreeSet;
 
 pub use acta_core::{
@@ -52,6 +55,20 @@ fn relevant(block: BlockType, artifact: &Artifact) -> bool {
     }
 }
 
+fn projection_artifacts(projection: &Projection) -> Vec<(ActId, Artifact)> {
+    projection
+        .active
+        .claims
+        .iter()
+        .chain(projection.active.assumptions.iter())
+        .chain(projection.active.hypotheses.iter())
+        .chain(projection.active.evidence.iter())
+        .chain(projection.active.decisions.iter())
+        .chain(projection.aggregations.iter())
+        .map(|(id, artifact)| (id.clone(), artifact.clone()))
+        .collect()
+}
+
 pub fn render_active(projection: &Projection, block: BlockType) -> Context {
     render_active_budgeted(projection, block, 0)
 }
@@ -62,16 +79,15 @@ pub fn render_active_budgeted(
     token_budget: u64,
 ) -> Context {
     let mut seen = BTreeSet::new();
-    let material = projection
-        .material
-        .iter()
+    let material = projection_artifacts(projection)
+        .into_iter()
         .filter(|(_, artifact)| relevant(block, artifact))
-        .filter(|(id, _)| seen.insert((*id).clone()))
+        .filter(|(id, _)| seen.insert(id.clone()))
         .map(|(id, artifact)| Exhibit {
             id: id.clone(),
             block: artifact.block(),
-            content: serde_json::to_string(artifact).expect("artifact serialization"),
-            role: if legal_target(projection, block, id) {
+            content: serde_json::to_string(&artifact).expect("artifact serialization"),
+            role: if legal_target(projection, block, &id) {
                 ExhibitRole::TargetCandidate
             } else {
                 ExhibitRole::Background
@@ -113,6 +129,39 @@ fn limit_material(mut material: Vec<Exhibit>, token_budget: u64) -> Vec<Exhibit>
     selected
 }
 
+pub fn render_trace_budgeted<V: TraceView>(
+    view: &V,
+    projection: &Projection,
+    tip: &ActId,
+    block: BlockType,
+    token_budget: u64,
+) -> Context {
+    let mut context = render_active_budgeted(projection, block, 0);
+    context.material = parent_path(view, tip)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|actum| {
+            actum
+                .artifact
+                .as_ref()
+                .map(|artifact| (actum.id.clone(), artifact))
+        })
+        .filter(|(_, artifact)| relevant(block, artifact))
+        .map(|(id, artifact)| Exhibit {
+            role: if legal_target(projection, block, &id) {
+                ExhibitRole::TargetCandidate
+            } else {
+                ExhibitRole::Background
+            },
+            id,
+            block: artifact.block(),
+            content: serde_json::to_string(artifact).expect("artifact serialization"),
+        })
+        .collect();
+    context.material = limit_material(context.material, token_budget);
+    context
+}
+
 /// Reconstruct a historical context using the policy recorded on an actum.
 pub fn render_active_versioned(
     projection: &Projection,
@@ -122,6 +171,26 @@ pub fn render_active_versioned(
 ) -> Result<Context, UnsupportedRenderPolicy> {
     match version {
         RENDER_POLICY_VERSION => Ok(render_active_budgeted(projection, block, token_budget)),
+        other => Err(UnsupportedRenderPolicy(other.to_owned())),
+    }
+}
+
+pub fn render_trace_versioned<V: TraceView>(
+    view: &V,
+    projection: &Projection,
+    tip: &ActId,
+    block: BlockType,
+    version: &str,
+    token_budget: u64,
+) -> Result<Context, UnsupportedRenderPolicy> {
+    match version {
+        RENDER_POLICY_VERSION => Ok(render_trace_budgeted(
+            view,
+            projection,
+            tip,
+            block,
+            token_budget,
+        )),
         other => Err(UnsupportedRenderPolicy(other.to_owned())),
     }
 }

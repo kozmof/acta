@@ -166,3 +166,31 @@ fn fan_out_strategy_contracts_are_checked_before_execution() {
         Err(EngineError::IllTyped(BlockType::Claim))
     ));
 }
+
+#[test]
+fn independent_graph_nodes_are_rejected_until_branch_aware_execution_exists() {
+    use acta_engine::{PipelineGraph, PipelineGraphNode};
+    use std::collections::BTreeSet;
+    let graph = PipelineGraph {
+        nodes: vec![
+            PipelineGraphNode {
+                id: "a".into(),
+                node: PipelineNode::Block(BlockType::Thought),
+                after: BTreeSet::new(),
+            },
+            PipelineGraphNode {
+                id: "b".into(),
+                node: PipelineNode::Block(BlockType::Assumption),
+                after: BTreeSet::new(),
+            },
+        ],
+    };
+    assert!(matches!(
+        ExecutablePipeline::from_graph(
+            &graph,
+            Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+            0
+        ),
+        Err(EngineError::InvalidPipelineGraph(_))
+    ));
+}

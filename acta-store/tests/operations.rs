@@ -222,7 +222,9 @@ fn commuting_merge_commits_new_parented_acta() {
     assert_eq!(committed[0].parent, left.id);
     assert_ne!(committed[0].id, right.id);
     let merged = project(&store, &Projection::new("goal"), &committed[0].id).unwrap();
-    assert_eq!(merged.material.len(), 2);
+    assert_eq!(merged.control.pipeline_position, 2);
+    assert!(merged.active.claims.is_empty());
+    assert_eq!(parent_path(&store, &committed[0].id).unwrap().len(), 2);
 }
 
 #[test]

@@ -100,20 +100,42 @@ fn budgeted_render_limits_material_and_preserves_target_priority() {
     let mut p = Projection::new("goal");
     let background = ActId("background".into());
     let target = ActId("target".into());
-    p.material.insert(
+    p.aggregations.insert(
         background,
-        Artifact::Thought(Thought {
-            text: "x".repeat(100),
+        Artifact::Claim(Claim {
+            statement: "x".repeat(100),
+            refuted_by: "y".into(),
         }),
     );
     let claim = Artifact::Claim(Claim {
         statement: "important".into(),
         refuted_by: "counter".into(),
     });
-    p.material.insert(target.clone(), claim.clone());
     p.active.claims.insert(target.clone(), claim);
     let context = render_active_budgeted(&p, BlockType::Critique, 4);
     assert_eq!(context.material.len(), 1);
     assert_eq!(context.material[0].id, target);
     assert!(context.material[0].content.len() <= 16);
+}
+
+#[test]
+fn deterministic_union_is_order_insensitive() {
+    let left_id = ActId("left".into());
+    let right_id = ActId("right".into());
+    let left = Artifact::Thought(Thought {
+        text: "alpha".into(),
+    });
+    let right = Artifact::Thought(Thought {
+        text: "beta".into(),
+    });
+    let forward = aggregate_union(&[
+        (left_id.clone(), left.clone()),
+        (right_id.clone(), right.clone()),
+    ])
+    .unwrap();
+    let reverse = aggregate_union(&[(right_id, right), (left_id, left)]).unwrap();
+    let (Artifact::Aggregate(forward), Artifact::Aggregate(reverse)) = (forward, reverse) else {
+        panic!("aggregate")
+    };
+    assert_eq!(forward.result, reverse.result);
 }

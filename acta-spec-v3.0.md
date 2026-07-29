@@ -47,7 +47,7 @@ Four nouns with different lifetimes, related like type / function / call record 
 | Term | What it is | Cardinality |
 |---|---|---|
 | **BlockType** | a name in the fixed vocabulary (`Claim`, `Critique`, …) with its contract: precondition, payload fiber `A_b`, Commutes flag | exactly 11, static |
-| **Block** | the executable proposer for one BlockType: `propose_b = validate_b ∘ parse ∘ llm ∘ serialize ∘ render_b`, of shape `Projection → M(A_b)`; the engine derives `step_b` by committing via `apply` | 11 implementations, versioned |
+| **Block** | the executable proposer for one BlockType: `propose_b = validate_b ∘ parse ∘ llm ∘ serialize ∘ render_b`, of shape `(Projection, TracePrefix) → M(A_b)`; the engine derives `step_b` by committing via `apply` | 11 implementations, versioned |
 | **Actum** | the immutable envelope recording one execution: `id`, `parent`, derived `references`, metadata, execution status. Plural **acta** — the project's namesake | unbounded, grows per session |
 | **Artifact** | the typed payload inside a successful actum: one fiber of `Σ b . A_b` | one per successful actum |
 
@@ -75,15 +75,17 @@ Iterating `r` destroys history: the intermediate contexts are consumed by compos
 Acta splits the step into two primitives with different characters:
 
 ```text
-propose_b : S → M(A_b)        -- effectful, stochastic: a producer proposes an artifact
+propose_b : (S, TracePrefix) → M(A_b) -- effectful, stochastic; trace access is read-only
 apply     : S × A → S         -- pure, total: the engine commits its effect
 
-step_b(s) = (apply(s, a), a)  where a ← propose_b(s)     -- DERIVED, not primitive
+step_b(s, t) = ((apply(s, a), t · a), a)  where a ← propose_b(s, t)     -- DERIVED, not primitive
 ```
 
 where:
 
 * `S` — the **projection type**; the symbols `S`, `s₀`, `sₖ` denote projections throughout
+* `TracePrefix` — the addressed parent-path trace available read-only to rendering
+* `P = (S, TracePrefix)` — the full position supplied to a proposer
 * `A` — an artifact (an actum record)
 * `M` — the effect of execution (LLM sampling, tool IO); a proposal is a *distribution* over artifacts, and a session records one sample from it
 
@@ -115,7 +117,7 @@ where `apply : S × A → S` reproduces each artifact's effect (defined normativ
 
 ### Closure
 
-Closure is stated over the *derived* step. `step_b : S → M(S × A_b)`; a pipeline of steps composes to `S → M(S × [A])` — the same shape, with artifacts accumulated. Therefore:
+Closure is stated over the *derived* step. `step_b : P → M(P × A_b)`; a pipeline of steps composes to `P → M(P × [A])` — the same shape, with artifacts accumulated. Therefore:
 
 * a **block's step** is a step
 * a **pipeline** of blocks is a step
@@ -134,14 +136,14 @@ llm : str → M(str)
 The LLM never sees a `Claim` or a `Test`; it sees strings. Blocks are typed because the engine enforces a protocol at the string boundary — the same way typed functions sit on an untyped CPU, or JSON sits on raw bytes. An LLM-backed block's `propose` is the composition:
 
 ```text
-propose_b = validate_b ∘ parse ∘ llm ∘ serialize ∘ render_b     -- : Projection → M(A_b)
+propose_b = validate_b ∘ parse ∘ llm ∘ serialize ∘ render_b     -- : (Projection, TracePrefix) → M(A_b)
 
-render_b    : Projection → Context      -- selection: WHAT the block sees (per block, semantic)
+render_b    : Projection × TracePrefix → Context -- selection and dereferencing: WHAT the block sees
 serialize   : Context → str             -- formatting: HOW it is laid out (shared, per model)
 parse       : str → Raw | reject                          -- string → structure (shared)
 validate_b  : Raw × Context × Projection → A_b | reject   -- contract check (per block)
 
-encode = serialize ∘ render             -- : Projection × BlockType → str
+encode = serialize ∘ render             -- : Projection × TracePrefix × BlockType → str
 decode = validate ∘ parse               -- : str → A | reject
 ```
 
@@ -185,7 +187,7 @@ Contract rules:
 
 Tool invocations (search, code execution, retrieval) are **not blocks**. A block may call tools during execution; the tool's result enters the system only as part of that block's artifact (typically `Evidence`), with provenance recorded.
 
-**Blocks are the standard producers of artifacts, not the only ones.** Every producer has the same shape — `propose_b : Projection → M(A_b)` — and none outputs a projection. LLM-backed blocks are one producer family; a human intervention is a human-valued `propose` (a human-authored `Critique` is a `Critique`), folded by the same `apply` case; other proposers (other models, deterministic checkers) are admissible the same way. Producer identity is recorded in envelope metadata and is evaluation-relevant.
+**Blocks are the standard producers of artifacts, not the only ones.** Every producer has the same shape — `propose_b : (Projection, TracePrefix) → M(A_b)` — and none outputs a projection. LLM-backed blocks are one producer family; a human intervention is a human-valued `propose` (a human-authored `Critique` is a `Critique`), folded by the same `apply` case; other proposers (other models, deterministic checkers) are admissible the same way. Producer identity is recorded in envelope metadata and is evaluation-relevant.
 
 Future versions may extend this vocabulary, but extensions are additions to the fixed set by specification revision, never by user declaration. The fixedness is load-bearing: it is what keeps the `apply` table total, the boundary inventory finite, the artifact sum closed, and traces comparable across projects.
 
@@ -204,7 +206,7 @@ Actum {
     references    // DERIVED: union of all ActIds in the artifact payload,
                   // denormalized for graph queries. Typed, role-carrying
                   // references live in the payload (see Artifact Schemas)
-    input_hash    // hash of (block, input projection, stage versions) — the memoization key
+    input_hash    // hash of (block, input projection, rendered-context digest, stage versions) — the memoization key
     artifact      // the typed payload: one fiber of Σ b . A_b
                   // (absent when execution = failure)
     supersedes    // optional id of an actum this one revises
@@ -265,7 +267,7 @@ Three equivalent presentations of the same data, used interchangeably in this sp
 2. **One total type with a projection** — `Artifact = Σ b . A_b`, a value being a pair like `(Claim, {statement: …, refuted_by: …})`, with `tag : Artifact → BlockType`. The fiber over `b` is the slice of `Artifact` whose tag is `b`.
 3. **The Rust enum** — each variant is a fiber; the discriminant is `tag`.
 
-For a finite, closed index the dependent sum **coincides with the plain tagged union** `A_Thought + … + A_Output`; the Σ form earns its keep exactly where fields *correlate through the tag* — `Aggregate`'s inner `result : A_b` matching its `siblings : [ActId⟨b⟩]`, and typed references `ActId⟨T⟩` throughout. That dependent residue is precisely what a host compiler cannot enforce statically, so the enforcement splits: **plain-sum structure → compiler; dependent structure → `validate_b` runtime checks** (referential integrity, ref closure, tag matching). Producers are typed into their fibers (`propose_b : Projection → M(A_b)`; a `Critique` block cannot emit a `Decision` payload, by type), `validate_b` lands in its fiber, and `apply` dispatches on the tag. The word "fiber" is preferred over "variant" because it keeps the *index* in view: `render_b`, `validate_b`, the `apply` case, and the audit table are all assigned column by column over the same eleven points.
+For a finite, closed index the dependent sum **coincides with the plain tagged union** `A_Thought + … + A_Output`; the Σ form earns its keep exactly where fields *correlate through the tag* — `Aggregate`'s inner `result : A_b` matching its `siblings : [ActId⟨b⟩]`, and typed references `ActId⟨T⟩` throughout. That dependent residue is precisely what a host compiler cannot enforce statically, so the enforcement splits: **plain-sum structure → compiler; dependent structure → `validate_b` runtime checks** (referential integrity, ref closure, tag matching). Producers are typed into their fibers (`propose_b : (Projection, TracePrefix) → M(A_b)`; a `Critique` block cannot emit a `Decision` payload, by type), `validate_b` lands in its fiber, and `apply` dispatches on the tag. The word "fiber" is preferred over "variant" because it keeps the *index* in view: `render_b`, `validate_b`, the `apply` case, and the audit table are all assigned column by column over the same eleven points.
 
 Failed executions live **outside the sum**: there is deliberately no `Rejected` variant — a failed actum has no artifact, the fold skips it, the scheduler reacts to it, and `apply` stays total over actual artifacts. Dually, the boundary implementations form the **product** `Π (b : BlockType) . (renderer_b, validator_b)`: for every variant the sum admits, the product must supply a handler — the completeness obligation that vocabulary fixedness makes finite.
 
@@ -387,7 +389,7 @@ Fibers differ in who typically proposes them — recorded per actum in metadata,
 | `Aggregate` (`synthesize`) | LLM | a genuine reasoning actum |
 | `Output` | LLM | assembled from `grounds` |
 
-The `Aggregate` row makes a general point concrete: `propose_b : Projection → M(A_b)` never promised an LLM — deterministic producers are just proposals whose distribution is a point mass, and they are the cheapest, most reliable moves in the system.
+The `Aggregate` row makes a general point concrete: `propose_b : (Projection, TracePrefix) → M(A_b)` never promised an LLM — deterministic producers are just proposals whose distribution is a point mass, and they are the cheapest, most reliable moves in the system.
 
 ---
 
@@ -450,9 +452,12 @@ A **structured record**, not prose and not a token sequence — a read model ove
 ```rust
 Projection {
     goal
-    active:  { claims, assumptions, hypotheses, evidence, decisions }  // indexed, non-superseded
-    closed:  { refuted, superseded, failed_tests }
-    control: { pipeline_position, iteration_counters, budget_remaining }
+    active:  { claims, assumptions, hypotheses, evidence, decisions }
+    closed:  { contested, refuted, resolved, superseded, failed_tests }
+    tests:   { pending, passed, inconclusive }
+    aggregations
+    outputs, completable
+    control: { pipeline_position, iteration_counters, route }
 }
 ```
 
@@ -466,7 +471,7 @@ Properties:
 
   Every position names a projection; there is no single global one. Since parent edges form a path, the fold is always over a totally ordered sequence.
 * Projections are deterministic, replayable, diffable — and lossy: many traces project to the same record. That asymmetry is the design: the trace is a sufficient statistic for the projection; the projection is a compression of history. Persist the trace, derive the projection.
-* **Control fields are inside the fold.** Pipeline position, loop counters, and routing are either derived from trace structure or set by recorded artifacts (routing lives in `Decision` artifacts). If control lived outside the fold, replay could not determine what the engine does next, and branching would resume with wrong counters.
+* **Replay-visible control fields are inside the fold.** Pipeline position, loop counters, and routing are derived from trace structure or set by recorded artifacts. Operational budget consumption is derived from all actum envelopes (including failures) by the scheduler and is not a Projection field.
 * Implementations may **snapshot** projections every k acta as a cache to avoid refolding from `s₀`. Snapshots are an optimization only: any snapshot must be verifiable against `project` of its position, and the trace remains the source of truth.
 * **All projection changes enter through artifacts — including human ones.** A human correction is injected as an actum (e.g., a human-authored `Critique` or `Assumption`), never as a direct edit. Direct edits silently break the fold law and invalidate every downstream address.
 
@@ -480,7 +485,7 @@ Properties:
 | `Hypothesis` | insert into `active.hypotheses` |
 | `Claim` | insert into `active.claims` |
 | `Assumption` | insert into `active.assumptions` |
-| `Critique` | mark its referenced target as contested |
+| `Critique` | `Weakening`: mark its target contested; `Fatal`: move it to `closed.refuted` |
 | `CounterExample` | move the referenced target (claim or hypothesis) from `active` to `closed.refuted` |
 | `Test` | register a pending test linked to its target |
 | `Evidence` | insert into the evidence index, linked to its `Test`; on `outcome = Fail`, move that test to `closed.failed_tests` |
@@ -494,7 +499,7 @@ Properties:
 The structured intermediate between the projection and the literal prompt (see The string boundary):
 
 ```text
-render    : Projection × BlockType → Context     -- selection
+render    : Projection × TracePrefix × BlockType → Context -- selection + trace dereference
 serialize : Context → str                        -- formatting
 ```
 
@@ -531,14 +536,14 @@ This is stronger than referential integrity alone: a hallucinated id fails closu
 
 **Ancestor-only-references lemma.** A corollary of closure: proposed references can only reach **parent-path ancestors**. A proposal's refs come from its exhibits; exhibits come from `render` over the projection; the projection folds only parent-path ancestors — so a reference edge can never cross branches. The one exception is engine-provided: `Aggregate.siblings` points at cousins within its own fan-out family, which is local by construction. Consequence: ablation cones (see Ablation) are exactly a subtree plus at most its join — closed, local, computable.
 
-* Selection ("which active claims does a `Critique` block see?") and compression are **render policy**; layout and phrasing are **serialize policy**. The bounded-context-window problem lives only in these stages: the projection stays within budget while the trace grows unboundedly outside it. Referenced acta (a Critique's target, an Aggregate's siblings) reach the block here — through rendering, never through the fold.
-* Both stages are **pure functions**: `render` of the projection, `serialize` of the context.
+* Selection ("which active claims does a `Critique` block see?") and compression are **render policy**; layout and phrasing are **serialize policy**. The bounded-context-window problem lives only in these stages: the projection stays within budget while the trace grows unboundedly outside it. Referenced acta (a Critique's target, an Aggregate's siblings) reach the block here: `render` dereferences the addressed parent-path trace without copying that history into Projection.
+* Both stages are **pure functions**: `render` of the projection plus addressed trace prefix, `serialize` of the context.
 * Stage parameters are recorded in the actum's metadata, attached to their stage — selection policy version and token budget belong to `render`; template version belongs to `serialize`. Neither the context nor the prompt is stored, because both are reconstructible.
 * `render_b` is a partial function, defined only on projections satisfying block `b`'s precondition; pipeline type-checking guarantees it is never invoked outside its domain.
 
 ### Statelessness rule
 
-**Each block call is stateless given its encoded input.** The prompt is fully determined by `encode(projection, blockType) = serialize(render_b(projection))` — nothing else may influence it. No latent or conversational carryover between calls outside the log. If accumulated context is worth keeping, compression is made an actum — a summarization step whose artifact enters the trace — so "soft" memory is materialized, replayable, and critiquable like everything else.
+**Each block call is stateless given its encoded input.** The prompt is fully determined by `encode(projection, tracePrefix, blockType) = serialize(render_b(projection, tracePrefix))` — nothing else may influence it. No latent or conversational carryover between calls outside the log. If accumulated context is worth keeping, compression is made an actum — a summarization step whose artifact enters the trace — so "soft" memory is materialized, replayable, and critiquable like everything else.
 
 ### Litmus test
 
@@ -716,7 +721,7 @@ Because the vocabulary is fixed, traces are comparable **across projects**: e.g.
 ## Execution Engine
 
 * **Long-running reasoning** = repeated bounded steps: load session → run next actum → store artifact → run tools → store observations → continue. No single model invocation is assumed to complete the reasoning.
-* **Memoization**: the cache sits on `propose_b` alone — `hash(b, input projection, stage versions) → A_b` — where stage versions cover render policy, serialize template, model + sampling parameters, and parse/validate versions, since the proposal distribution depends on all of them. `apply` is pure and cheap; it is never cached. Same block, same projection, same stages reuses the stored artifact instead of re-invoking the model. Editing a mid-trace actum invalidates only its downstream suffix; the upstream prefix is cache-valid by construction (build-system semantics).
+* **Memoization**: the cache sits on `propose_b` alone — `hash(b, input projection, rendered-context digest, stage versions) → A_b` — where stage versions cover render policy, serialize template, model + sampling parameters, and parse/validate versions, since the proposal distribution depends on all of them. `apply` is pure and cheap; it is never cached. Same block, same projection, same rendered context, and same stages reuses the stored artifact instead of re-invoking the model. Editing a mid-trace actum invalidates only its downstream suffix; the upstream prefix is cache-valid by construction (build-system semantics).
 * **Termination**: every session runs under a budget (actum count, cost, wall-clock) and/or a halting predicate; a fixed point (`apply` produces no projection change and no block proposes new work) is a natural stop condition.
 
 ---
@@ -729,7 +734,7 @@ Because the vocabulary is fixed, traces are comparable **across projects**: e.g.
 4. **Self-containment**: every artifact carries what `apply` needs *and* what downstream `render` needs; replay never requires model or tool access.
 5. **Two edge kinds**: the fold flows only along parent edges — each actum has exactly one parent, so parents form a path to `s₀`; provenance flows only along reference edges (critique→claim, aggregate→siblings, evidence→test), and referenced content reaches blocks via rendering, never via the fold.
 6. **Bounded execution**: no pipeline runs without a budget or halting predicate.
-7. **Stateless block calls**: by type — `propose_b : Projection → M(A_b)` outputs no projection, and its prompt is a function of `(projection, blockType)` only, via `encode = serialize ∘ render` with both stages pure and their versions recorded in metadata; inter-call memory exists solely as acta. ("Stateless" survives the v2.10 purge as an adjective: it names a property of calls, not the derived object.)
+7. **Stateless block calls**: by type — `propose_b` outputs no projection, and its prompt is a pure function of `(projection, addressed trace prefix, blockType)`, via `encode = serialize ∘ render` with both stages pure and their versions recorded in metadata; inter-call memory exists solely as acta. ("Stateless" survives the v2.10 purge as an adjective: it names a property of calls, not the derived object.)
 8. **Schema coherence**: `act.block = tag(act.artifact)` (derived, so unrepresentable otherwise); every `A_b` field has a consumer among `apply`/`render`/`validate`/evaluation; `A_b`, `apply`'s case, and `validate_b` version together (the coupled triple).
 9. **Ref closure**: every `ActId` in a proposed artifact appears among its context's exhibits — `refs(a) ⊆ ids(context.material)`. A move can only target what its renderer showed it; hallucinated ids are rejected at `validate` regardless of collision.
 

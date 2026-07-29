@@ -1,4 +1,4 @@
-use acta_boundary::{render_active_versioned, UnsupportedRenderPolicy};
+use acta_boundary::{render_trace_versioned, UnsupportedRenderPolicy};
 use acta_core::{project, ActId, Projection, TraceView};
 use std::collections::BTreeSet;
 
@@ -25,8 +25,10 @@ pub fn visibility_cone<V: TraceView>(
             let Ok(projection) = project(view, root, &actum.parent) else {
                 continue;
             };
-            let context = render_active_versioned(
+            let context = render_trace_versioned(
+                view,
                 &projection,
+                &actum.parent,
                 block,
                 &actum.metadata.stages.render,
                 actum.metadata.token_budget.unwrap_or(0),

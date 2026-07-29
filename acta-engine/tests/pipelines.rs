@@ -1,4 +1,4 @@
-use acta_boundary::{ProduceError, Propose, StringProposal, StringPropose};
+use acta_boundary::{render_trace_budgeted, ProduceError, Propose, StringProposal, StringPropose};
 use acta_core::*;
 use acta_engine::*;
 use acta_store::{ActaStore, MemoryStore, Session};
@@ -491,13 +491,12 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
 }
 
 #[tokio::test]
-async fn running_initializes_and_refolds_the_root_budget() {
+async fn running_records_budget_consumption_in_the_trace() {
     let (_, session, store) =
         run(vec![PipelineNode::Block(BlockType::Thought)], Outcome::Pass).await;
-    assert_eq!(session.root.control.budget_remaining, Some(100));
+    assert_eq!(session.acta.len(), 1);
     let tip = session.branches["main"].clone();
-    let projection = acta_store::replay_checked(&session, &store, &tip).unwrap();
-    assert_eq!(projection.control.budget_remaining, Some(99));
+    assert!(store.get(&tip).is_some());
 }
 
 #[test]
@@ -556,13 +555,15 @@ async fn producer_tool_calls_are_pinned_in_the_actum() {
     assert_eq!(actum.metadata.cost_micros, 37);
     assert_eq!(report.cost_micros, 37);
     assert_eq!(actum.metadata.tool_calls[0].pinned_result, "42");
+    let context =
+        render_trace_budgeted(&store, &session.root, &ActId::root(), BlockType::Thought, 0);
     assert_eq!(
         actum.input_hash,
         proposal_input_hash(
             BlockType::Thought,
             &session.root,
             &actum.metadata,
-            &None::<usize>,
+            &(None::<usize>, canonical_hash(&context)),
         )
     );
 }

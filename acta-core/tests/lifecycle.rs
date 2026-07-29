@@ -99,8 +99,7 @@ fn test_lifecycle_all_outcomes() {
 
 #[test]
 fn failed_actum_is_a_fold_noop() {
-    let mut root = Projection::new("goal");
-    root.control.budget_remaining = Some(5);
+    let root = Projection::new("goal");
     let failed = Actum::failure(
         ActId::root(),
         "input".into(),
@@ -135,10 +134,6 @@ fn aggregate_delegates_and_advances_once() {
     assert_eq!(p.control.pipeline_position, 1);
     assert_eq!(p.control.route, Some(Route::Halt));
     assert!(p.aggregations.contains_key(&id("aggregate")));
-    assert!(matches!(
-        p.material.get(&id("aggregate")),
-        Some(Artifact::Aggregate(_))
-    ));
     assert!(matches!(
         p.active.decisions.get(&id("aggregate")),
         Some(Artifact::Decision(_))
@@ -197,4 +192,25 @@ proptest! {
         });
         prop_assert_eq!(incremental, batch);
     }
+}
+
+#[test]
+fn aggregate_preserves_inconclusive_pipeline_control() {
+    let test = id("test");
+    let sibling = id("sibling");
+    let aggregate = Artifact::Aggregate(Aggregate {
+        strategy: acta_core::Strategy::Rank,
+        result: Box::new(Artifact::Evidence(Evidence {
+            test: test.clone(),
+            observation: "unknown".into(),
+            source: "tool".into(),
+            outcome: Outcome::Inconclusive,
+        })),
+        siblings: vec![sibling.clone()],
+        distribution: BTreeMap::from([(sibling, "0".into())]),
+    });
+    let mut root = Projection::new("goal");
+    root.pending_tests.insert(test, id("claim"));
+    let projected = apply(&root, &id("aggregate"), &aggregate);
+    assert_eq!(projected.control.pipeline_position, 0);
 }

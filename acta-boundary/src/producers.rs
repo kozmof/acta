@@ -90,11 +90,14 @@ pub fn aggregate_union(siblings: &[(ActId, Artifact)]) -> Result<Artifact, Produ
 }
 
 fn joined(left: String, right: &str) -> String {
-    if left == right {
-        left
-    } else {
-        format!("{left}\n{right}")
-    }
+    let mut values = left
+        .lines()
+        .chain(right.lines())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    values.sort();
+    values.dedup();
+    values.join("\n")
 }
 
 fn union_pair(left: Artifact, right: &Artifact) -> Result<Artifact, ProduceError> {

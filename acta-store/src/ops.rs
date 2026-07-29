@@ -98,6 +98,7 @@ pub fn append_to_branch<S: ActaStore>(
     branch: &str,
     actum: acta_core::Actum,
 ) -> Result<(), StoreError> {
+    store.set_root_projection(session.root.clone());
     store.append(actum.clone())?;
     session.record(&actum);
     advance_branch(session, branch, &actum);

@@ -29,6 +29,8 @@ pub enum StoreError {
     Metadata(String),
     #[error("unsupported recorded render policy: {0}")]
     RenderPolicy(String),
+    #[error("unsupported recorded validation policy: {0}")]
+    ValidationPolicy(String),
     #[error("reference does not exist: {0}")]
     MissingReference(ActId),
     #[error("superseded actum does not exist: {0}")]
@@ -41,14 +43,23 @@ pub trait ActaStore: TraceView + ValidationView {
     fn ids(&self) -> Vec<ActId>;
     fn children(&self, parent: &ActId) -> Vec<ActId>;
     fn heads(&self) -> Vec<ActId>;
+    fn root_projection(&self) -> &Projection;
+    fn set_root_projection(&mut self, root: Projection);
 }
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
     acta: BTreeMap<ActId, Actum>,
+    root: Projection,
 }
 impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
+    }
+    pub fn with_root(root: Projection) -> Self {
+        Self {
+            acta: BTreeMap::new(),
+            root,
+        }
     }
     pub fn acta(&self) -> impl Iterator<Item = &Actum> {
         self.acta.values()
@@ -67,6 +78,11 @@ impl MemoryStore {
                 )));
             }
         }
+        if actum.metadata.stages.validate != VALIDATE_VERSION {
+            return Err(StoreError::ValidationPolicy(
+                actum.metadata.stages.validate.clone(),
+            ));
+        }
         let token_budget = actum
             .metadata
             .token_budget
@@ -83,10 +99,12 @@ impl MemoryStore {
             }
         }
         if let Some(artifact) = &actum.artifact {
-            let projection = project(self, &Projection::default(), &actum.parent)
+            let projection = project(self, &self.root, &actum.parent)
                 .map_err(|_| StoreError::MissingParent(actum.parent.clone()))?;
-            let mut context = acta_boundary::render_active_versioned(
+            let mut context = acta_boundary::render_trace_versioned(
+                self,
                 &projection,
+                &actum.parent,
                 artifact.block(),
                 &actum.metadata.stages.render,
                 token_budget,
@@ -180,6 +198,12 @@ impl ActaStore for MemoryStore {
             .cloned()
             .collect()
     }
+    fn root_projection(&self) -> &Projection {
+        &self.root
+    }
+    fn set_root_projection(&mut self, root: Projection) {
+        self.root = root;
+    }
 }
 pub struct JsonlStore {
     path: PathBuf,
@@ -187,8 +211,11 @@ pub struct JsonlStore {
 }
 impl JsonlStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        Self::open_with_root(path, Projection::default())
+    }
+    pub fn open_with_root(path: impl AsRef<Path>, root: Projection) -> Result<Self, StoreError> {
         let path = path.as_ref().to_owned();
-        let mut memory = MemoryStore::new();
+        let mut memory = MemoryStore::with_root(root);
         if path.exists() {
             for line in BufReader::new(File::open(&path)?).lines() {
                 let line = line?;
@@ -242,6 +269,12 @@ impl ActaStore for JsonlStore {
     }
     fn heads(&self) -> Vec<ActId> {
         self.memory.heads()
+    }
+    fn root_projection(&self) -> &Projection {
+        self.memory.root_projection()
+    }
+    fn set_root_projection(&mut self, root: Projection) {
+        self.memory.set_root_projection(root);
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
