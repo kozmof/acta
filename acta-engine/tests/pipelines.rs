@@ -700,6 +700,36 @@ async fn heterogeneous_graph_nodes_execute_on_independent_branches() {
 }
 
 #[tokio::test]
+async fn execution_and_human_injection_reject_unknown_branches() {
+    let producer = Arc::new(ContextProducer {
+        calls: AtomicUsize::new(0),
+        evidence_outcome: Outcome::Pass,
+        evidence_calls: AtomicUsize::new(0),
+    });
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![PipelineNode::Block(BlockType::Thought)],
+        budget: budget(),
+        max_retries: 0,
+    };
+    let error = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run("typo", &pipeline)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, EngineError::UnknownBranch(branch) if branch == "typo"));
+    let raw = serde_json::to_string(&Artifact::Thought(Thought {
+        text: "human".into(),
+    }))
+    .unwrap();
+    let error =
+        inject_human(&mut store, &mut session, "typo", BlockType::Thought, &raw).unwrap_err();
+    assert!(matches!(error, EngineError::UnknownBranch(branch) if branch == "typo"));
+    assert!(!session.branches.contains_key("typo"));
+}
+
+#[tokio::test]
 async fn visibility_ablation_reproposes_seen_descendants_on_a_new_branch() {
     let producer = Arc::new(ContextProducer {
         calls: AtomicUsize::new(0),
@@ -734,6 +764,47 @@ async fn visibility_ablation_reproposes_seen_descendants_on_a_new_branch() {
     assert_eq!(result.reproposed.len(), 1);
     assert_eq!(store.get(&result.tip).unwrap().parent, ActId::root());
     assert_ne!(result.tip, original_claim);
+    assert_eq!(session.branches["main"], original_tip);
+}
+
+#[tokio::test]
+async fn visibility_ablation_recommits_unaffected_suffix_and_remaps_refs() {
+    let producer = Arc::new(ContextProducer {
+        calls: AtomicUsize::new(0),
+        evidence_outcome: Outcome::Pass,
+        evidence_calls: AtomicUsize::new(0),
+    });
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::Block(BlockType::Decision),
+            PipelineNode::Block(BlockType::Output),
+        ],
+        budget: budget(),
+        max_retries: 0,
+    };
+    Scheduler::new(&mut store, &mut session, producer.clone(), &cache)
+        .run("main", &pipeline)
+        .await
+        .unwrap();
+    let original_tip = session.branches["main"].clone();
+    let original_path = parent_path(&store, &original_tip).unwrap();
+    let target = original_path[0].id.clone();
+    let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_visibility_ablation(&original_tip, &target, "without-thought", &budget(), 0)
+        .await
+        .unwrap();
+    assert!(result.reproposed.is_empty());
+    assert_eq!(result.recommitted.len(), 2);
+    let output = store.get(&result.tip).unwrap();
+    let Artifact::Output(value) = output.artifact.as_ref().unwrap() else {
+        panic!("output")
+    };
+    assert_eq!(value.grounds, vec![result.recommitted[0].clone()]);
+    assert_eq!(output.parent, result.recommitted[0]);
     assert_eq!(session.branches["main"], original_tip);
 }
 

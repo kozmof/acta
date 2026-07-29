@@ -34,8 +34,6 @@ impl Snapshot {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Archive {
     pub session: Session,
-    #[serde(default)]
-    pub snapshots: BTreeMap<ActId, Snapshot>,
 }
 
 #[derive(Debug, thiserror::Error)]

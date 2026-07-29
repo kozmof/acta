@@ -42,6 +42,22 @@ fn snapshots_verify_against_trace() {
 }
 
 #[test]
+fn session_owns_serialized_snapshots() {
+    let mut store = MemoryStore::new();
+    let tip = claim(ActId::root(), "claim");
+    store.append(tip.clone()).unwrap();
+    let mut session = Session::new("goal");
+    session.record(&tip);
+    let snapshot = Snapshot::create(&store, &session.root, tip.id.clone()).unwrap();
+    session.snapshots.insert(tip.id.clone(), snapshot);
+    let json = serde_json::to_string(&session).unwrap();
+    let decoded: Session = serde_json::from_str(&json).unwrap();
+    assert!(decoded.snapshots[&tip.id]
+        .verify(&store, &decoded.root)
+        .unwrap());
+}
+
+#[test]
 fn structural_ablation_is_branch_local() {
     let mut store = MemoryStore::new();
     let base = claim(ActId::root(), "base");
@@ -141,8 +157,63 @@ fn rebase_rejects_artifact_invalid_on_destination() {
     store.append(source.clone()).unwrap();
     store.append(destination.clone()).unwrap();
     let onto = project(&store, &Projection::new("goal"), &destination.id).unwrap();
-    let error = rebase(&store, onto, &destination.id, &source.id, &base.id).unwrap_err();
+    let error = rebase(&mut store, onto, &destination.id, &source.id, &base.id).unwrap_err();
     assert!(matches!(error, MergeError::Invalid { .. }));
+}
+
+#[test]
+fn rebase_commits_rehashed_parent_chain() {
+    let mut store = MemoryStore::new();
+    let first = Actum::success(
+        ActId::root(),
+        "first".into(),
+        Artifact::Thought(Thought { text: "one".into() }),
+        None,
+        Metadata::default(),
+        1,
+    );
+    store.append(first.clone()).unwrap();
+    let second = Actum::success(
+        first.id.clone(),
+        "second".into(),
+        Artifact::Thought(Thought { text: "two".into() }),
+        None,
+        Metadata::default(),
+        2,
+    );
+    store.append(second.clone()).unwrap();
+    let destination = Actum::success(
+        ActId::root(),
+        "destination".into(),
+        Artifact::Thought(Thought {
+            text: "onto".into(),
+        }),
+        None,
+        Metadata::default(),
+        3,
+    );
+    store.append(destination.clone()).unwrap();
+    let onto = project(&store, &Projection::new("goal"), &destination.id).unwrap();
+    let result = rebase(
+        &mut store,
+        onto,
+        &destination.id,
+        &second.id,
+        &ActId::root(),
+    )
+    .unwrap();
+    assert_eq!(result.acta.len(), 2);
+    assert_eq!(result.acta[0].parent, destination.id);
+    assert_eq!(result.acta[1].parent, result.acta[0].id);
+    assert_ne!(result.acta[0].id, first.id);
+    assert_ne!(result.acta[1].id, second.id);
+    for actum in &result.acta {
+        verify_actum(actum).unwrap();
+    }
+    assert_eq!(
+        project(&store, &Projection::new("goal"), &result.acta[1].id).unwrap(),
+        result.projection
+    );
 }
 
 #[test]

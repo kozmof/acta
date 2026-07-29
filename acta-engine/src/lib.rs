@@ -56,6 +56,8 @@ pub enum EngineError {
     EmptyFanOut,
     #[error("invalid pipeline graph: {0}")]
     InvalidPipelineGraph(String),
+    #[error("unknown branch: {0}")]
+    UnknownBranch(String),
     #[error("system error: {0}")]
     System(String),
 }

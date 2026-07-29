@@ -306,6 +306,8 @@ pub struct Session {
     pub acta: BTreeSet<ActId>,
     pub branches: BTreeMap<String, ActId>,
     pub frontier: BTreeSet<ActId>,
+    #[serde(default)]
+    pub snapshots: BTreeMap<ActId, Snapshot>,
 }
 impl Session {
     pub fn new(goal: impl Into<String>) -> Self {
@@ -317,6 +319,7 @@ impl Session {
             acta: BTreeSet::new(),
             branches: BTreeMap::from([("main".into(), ActId::root())]),
             frontier: BTreeSet::from([ActId::root()]),
+            snapshots: BTreeMap::new(),
         }
     }
     pub fn verify_version(&self) -> Result<(), String> {

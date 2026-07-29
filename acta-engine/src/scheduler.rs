@@ -338,6 +338,7 @@ pub struct VisibilityAblationRun {
     pub tip: ActId,
     pub invalidated: BTreeSet<ActId>,
     pub reproposed: Vec<ActId>,
+    pub recommitted: Vec<ActId>,
 }
 
 #[derive(Clone, Debug)]
@@ -1477,7 +1478,7 @@ where
             .branches
             .get(&branch)
             .cloned()
-            .unwrap_or_else(ActId::root);
+            .ok_or_else(|| super::EngineError::UnknownBranch(branch.clone()))?;
         let mut halted = false;
         let mut analyses = Vec::new();
         let mut goto_iterations = self
@@ -1722,26 +1723,71 @@ where
             super::EngineError::System(format!("unknown ablation target {target}"))
         })?;
         let base = target_actum.parent.clone();
-        let work = path
+        let suffix = path
             .into_iter()
-            .filter(|actum| actum.id != *target && invalidated.contains(&actum.id))
-            .filter_map(|actum| actum.block().map(|block| (actum.id.clone(), block)))
+            .skip_while(|actum| actum.id != *target)
+            .skip(1)
+            .cloned()
             .collect::<Vec<_>>();
         self.session.branch(new_branch, base.clone())?;
         let mut cursor = base.clone();
         let mut reproposed = Vec::new();
-        for (source, block) in work {
-            if block == BlockType::Aggregate {
-                return Err(super::EngineError::System(format!(
-                    "visibility ablation reached aggregate {source}; re-run its fan-out explicitly"
-                )));
-            }
-            let actum = self
-                .propose_one(cursor.clone(), block, None, 0, max_retries, budget)
-                .await?;
+        let mut recommitted = Vec::new();
+        let mut remapped = BTreeMap::new();
+        for source in suffix {
+            let actum = if invalidated.contains(&source.id) {
+                let block = source.block().ok_or_else(|| {
+                    super::EngineError::System(format!(
+                        "invalidated actum {} has no block",
+                        source.id
+                    ))
+                })?;
+                if block == BlockType::Aggregate {
+                    return Err(super::EngineError::System(format!(
+                        "visibility ablation reached aggregate {}; re-run its fan-out explicitly",
+                        source.id
+                    )));
+                }
+                let proposed = self
+                    .propose_one(cursor.clone(), block, None, 0, max_retries, budget)
+                    .await?;
+                reproposed.push(proposed.id.clone());
+                proposed
+            } else {
+                let original = source.artifact.as_ref().ok_or_else(|| {
+                    super::EngineError::System(format!("path actum {} has no artifact", source.id))
+                })?;
+                let projection = acta_store::replay_checked(self.session, self.store, &cursor)
+                    .map_err(|error| super::EngineError::System(error.to_string()))?;
+                let artifact = original.remap_references(&remapped);
+                let metadata = Metadata {
+                    producer: ProducerKind::Engine,
+                    model: Some("acta-engine::visibility-ablation-replay".into()),
+                    ..Metadata::default()
+                };
+                let input_hash = proposal_input_hash(
+                    artifact.block(),
+                    &projection,
+                    &metadata,
+                    &("visibility-replay", &source.id),
+                );
+                let replayed = Actum::success(
+                    cursor.clone(),
+                    input_hash,
+                    artifact,
+                    None,
+                    metadata,
+                    source.timestamp_ms,
+                );
+                self.store.append(replayed.clone())?;
+                self.session.record(&replayed);
+                self.successful += 1;
+                recommitted.push(replayed.id.clone());
+                replayed
+            };
+            remapped.insert(source.id.clone(), actum.id.clone());
             acta_store::advance_branch(self.session, new_branch, &actum);
             cursor = actum.id.clone();
-            reproposed.push(cursor.clone());
         }
         Ok(VisibilityAblationRun {
             branch: new_branch.into(),
@@ -1749,6 +1795,7 @@ where
             tip: cursor,
             invalidated,
             reproposed,
+            recommitted,
         })
     }
 

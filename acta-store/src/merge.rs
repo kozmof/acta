@@ -1,8 +1,9 @@
 use crate::ActaStore;
 use acta_core::{
-    apply_actum, parent_path, proposal_input_hash, validate, ActId, Actum, BlockType, Exhibit,
-    ExhibitRole, FoldError, Metadata, ProducerKind, Projection, Reject,
+    apply_actum, parent_path, proposal_input_hash, validate, ActId, Actum, BlockType, FoldError,
+    Metadata, ProducerKind, Projection, Reject,
 };
+use std::collections::BTreeMap;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MergeError {
@@ -30,14 +31,25 @@ pub struct MergeConflict {
     pub right_block: BlockType,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RebaseResult {
+    pub projection: Projection,
+    pub acta: Vec<Actum>,
+}
+
+/// Validate and commit a suffix on a new parent, remapping references to
+/// earlier recommitted suffix acta. Source acta remain immutable.
 pub fn rebase<S: ActaStore>(
-    store: &S,
+    store: &mut S,
     mut onto: Projection,
     onto_tip: &ActId,
     suffix_tip: &ActId,
     suffix_after: &ActId,
-) -> Result<Projection, MergeError> {
-    let suffix = parent_path(store, suffix_tip)?;
+) -> Result<RebaseResult, MergeError> {
+    let suffix = parent_path(store, suffix_tip)?
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
     let start = if suffix_after == &ActId::root() {
         0
     } else {
@@ -48,39 +60,46 @@ pub fn rebase<S: ActaStore>(
             .ok_or_else(|| MergeError::MissingBase(suffix_after.clone()))?
     };
     let mut parent = onto_tip.clone();
-    for actum in &suffix[start..] {
-        if let Some(artifact) = &actum.artifact {
-            let mut context = acta_boundary::render_active(&onto, artifact.block());
-            context.move_.instruction = "rebase validation".into();
-            if let acta_core::Artifact::Aggregate(value) = artifact {
-                context
-                    .material
-                    .extend(value.siblings.iter().filter_map(|id| {
-                        store
-                            .get(id)
-                            .and_then(|a| a.artifact.as_ref())
-                            .map(|artifact| Exhibit {
-                                id: id.clone(),
-                                block: artifact.block(),
-                                content: serde_json::to_string(artifact)
-                                    .expect("artifact serialization"),
-                                role: ExhibitRole::TargetCandidate,
-                            })
-                    }));
-            }
-            validate(artifact, artifact.block(), &context, &onto, store, &parent).map_err(
-                |source| MergeError::Invalid {
-                    actum: actum.id.clone(),
-                    source,
-                },
-            )?;
-        }
-        let mut replayed = (**actum).clone();
-        replayed.parent = parent.clone();
-        onto = apply_actum(&onto, &replayed);
-        parent = replayed.id;
+    let mut remapped = BTreeMap::new();
+    let mut committed = Vec::new();
+    for source in &suffix[start..] {
+        let Some(original) = &source.artifact else {
+            continue;
+        };
+        let artifact = original.remap_references(&remapped);
+        let context =
+            acta_boundary::render_trace_budgeted(store, &onto, &parent, artifact.block(), 0);
+        validate(&artifact, artifact.block(), &context, &onto, store, &parent).map_err(
+            |source_error| MergeError::Invalid {
+                actum: source.id.clone(),
+                source: source_error,
+            },
+        )?;
+        let metadata = Metadata {
+            producer: ProducerKind::Engine,
+            model: Some("acta-store::rebase".into()),
+            ..Metadata::default()
+        };
+        let input_hash =
+            proposal_input_hash(artifact.block(), &onto, &metadata, &("rebase", &source.id));
+        let actum = Actum::success(
+            parent.clone(),
+            input_hash,
+            artifact,
+            None,
+            metadata,
+            source.timestamp_ms,
+        );
+        store.append(actum.clone())?;
+        onto = apply_actum(&onto, &actum);
+        remapped.insert(source.id.clone(), actum.id.clone());
+        parent = actum.id.clone();
+        committed.push(actum);
     }
-    Ok(onto)
+    Ok(RebaseResult {
+        projection: onto,
+        acta: committed,
+    })
 }
 
 pub fn merge_conflicts(base: &Projection, left: &[Actum], right: &[Actum]) -> Vec<MergeConflict> {

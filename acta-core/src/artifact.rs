@@ -99,6 +99,39 @@ pub enum Artifact {
 }
 
 impl Artifact {
+    /// Rewrite actum references after a path is recommitted with new
+    /// content-addressed ids.
+    pub fn remap_references(&self, ids: &BTreeMap<ActId, ActId>) -> Self {
+        fn mapped(id: &ActId, ids: &BTreeMap<ActId, ActId>) -> ActId {
+            ids.get(id).cloned().unwrap_or_else(|| id.clone())
+        }
+        let mut artifact = self.clone();
+        match &mut artifact {
+            Self::Critique(x) => x.target = mapped(&x.target, ids),
+            Self::CounterExample(x) => x.target = mapped(&x.target, ids),
+            Self::Test(x) => x.target = mapped(&x.target, ids),
+            Self::Evidence(x) => x.test = mapped(&x.test, ids),
+            Self::Decision(x) => {
+                x.resolves = x.resolves.iter().map(|id| mapped(id, ids)).collect();
+                if let Route::GoTo(id) = &mut x.route {
+                    *id = mapped(id, ids);
+                }
+            }
+            Self::Aggregate(x) => {
+                *x.result = x.result.remap_references(ids);
+                x.siblings = x.siblings.iter().map(|id| mapped(id, ids)).collect();
+                x.distribution = x
+                    .distribution
+                    .iter()
+                    .map(|(id, class)| (mapped(id, ids), class.clone()))
+                    .collect();
+            }
+            Self::Output(x) => x.grounds = x.grounds.iter().map(|id| mapped(id, ids)).collect(),
+            _ => {}
+        }
+        artifact
+    }
+
     pub fn delegated(&self) -> &Artifact {
         match self {
             Self::Aggregate(value) => value.result.delegated(),
