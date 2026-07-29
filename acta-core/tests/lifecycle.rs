@@ -119,7 +119,7 @@ fn failed_actum_is_a_fold_noop() {
         Metadata::default(),
         1,
     );
-    assert_eq!(apply_actum(&root, &failed), root);
+    assert_eq!(apply_actum(&root, &failed).unwrap(), root);
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn supersedes_swaps_active_artifact() {
         Metadata::default(),
         0,
     );
-    let p = apply_actum(&Projection::new("goal"), &old);
+    let p = apply_actum(&Projection::new("goal"), &old).unwrap();
     let new = Actum::success(
         old.id.clone(),
         "new".into(),
@@ -172,7 +172,8 @@ fn supersedes_swaps_active_artifact() {
         Metadata::default(),
         1,
     );
-    let p = apply_actum(&p, &new);
+    assert!(apply_actum(&p, &new).is_err());
+    let p = apply_effective_actum(&Projection::new("goal"), &new);
     assert!(!p.active.claims.contains_key(&old.id));
     assert!(p.active.claims.contains_key(&new.id));
     assert!(p.closed.superseded.contains(&old.id));
@@ -243,9 +244,9 @@ fn supersedes_replaces_test_and_output_indexes() {
         Metadata::default(),
         1,
     );
-    let projected = apply_actum(&Projection::new("goal"), &old_test);
+    let projected = apply_actum(&Projection::new("goal"), &old_test).unwrap();
     let new_test = Actum::success(
-        ActId::root(),
+        old_test.id.clone(),
         "new-test".into(),
         Artifact::Test(Test {
             target: id("claim"),
@@ -256,7 +257,8 @@ fn supersedes_replaces_test_and_output_indexes() {
         Metadata::default(),
         2,
     );
-    let projected = apply_actum(&projected, &new_test);
+    assert!(apply_actum(&projected, &new_test).is_err());
+    let projected = apply_effective_actum(&Projection::new("goal"), &new_test);
     assert!(!projected.pending_tests.contains_key(&old_test.id));
     assert!(projected.pending_tests.contains_key(&new_test.id));
 
@@ -271,9 +273,9 @@ fn supersedes_replaces_test_and_output_indexes() {
         Metadata::default(),
         3,
     );
-    let projected = apply_actum(&Projection::new("goal"), &old_output);
+    let projected = apply_actum(&Projection::new("goal"), &old_output).unwrap();
     let new_output = Actum::success(
-        ActId::root(),
+        old_output.id.clone(),
         "new-output".into(),
         Artifact::Output(Output {
             deliverable: "new".into(),
@@ -283,7 +285,8 @@ fn supersedes_replaces_test_and_output_indexes() {
         Metadata::default(),
         4,
     );
-    let projected = apply_actum(&projected, &new_output);
+    assert!(apply_actum(&projected, &new_output).is_err());
+    let projected = apply_effective_actum(&Projection::new("goal"), &new_output);
     assert!(!projected.outputs.contains_key(&old_output.id));
     assert_eq!(
         projected.outputs.get(&new_output.id).map(String::as_str),

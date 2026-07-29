@@ -457,7 +457,8 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
         &ActId::root(),
         BlockType::Thought,
         0,
-    );
+    )
+    .unwrap();
     let thought_metadata = Metadata {
         input_identity: Some(InputIdentity::new(
             InputKind::Proposal,
@@ -476,7 +477,7 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
         1,
     );
     let claim_context =
-        render_trace_budgeted(&store, session.root(), &ActId::root(), BlockType::Claim, 0);
+        render_trace_budgeted(&store, session.root(), &ActId::root(), BlockType::Claim, 0).unwrap();
     let claim_metadata = Metadata {
         input_identity: Some(InputIdentity::new(
             InputKind::Proposal,

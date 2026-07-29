@@ -244,3 +244,22 @@ fn pivotality_covers_rank_union_and_synthesis() {
     assert!(synthesized.requires_reexecution);
     assert!(synthesized.pivotal.values().all(Option::is_none));
 }
+
+#[test]
+fn trace_render_reports_unknown_positions() {
+    struct EmptyTrace;
+    impl TraceView for EmptyTrace {
+        fn get(&self, _: &ActId) -> Option<&Actum> {
+            None
+        }
+    }
+    let error = render_trace_budgeted(
+        &EmptyTrace,
+        &Projection::new("goal"),
+        &ActId("missing".into()),
+        BlockType::Thought,
+        0,
+    )
+    .unwrap_err();
+    assert_eq!(error, FoldError::Unknown(ActId("missing".into())));
+}

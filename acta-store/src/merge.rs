@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 pub enum MergeError {
     #[error(transparent)]
     Fold(#[from] FoldError),
+    #[error(transparent)]
+    Incremental(#[from] acta_core::IncrementalApplyError),
     #[error("artifact {actum} is invalid on the destination branch: {source}")]
     Invalid {
         actum: ActId,
@@ -68,7 +70,7 @@ pub fn rebase<S: ActaStore>(
         };
         let artifact = original.remap_references(&remapped);
         let context =
-            acta_boundary::render_trace_budgeted(store, &onto, &parent, artifact.block(), 0);
+            acta_boundary::render_trace_budgeted(store, &onto, &parent, artifact.block(), 0)?;
         validate(&artifact, artifact.block(), &context, &onto, store, &parent).map_err(
             |source_error| MergeError::Invalid {
                 actum: source.id.clone(),
@@ -92,7 +94,7 @@ pub fn rebase<S: ActaStore>(
             source.timestamp_ms,
         );
         store.append(actum.clone())?;
-        onto = apply_actum(&onto, &actum);
+        onto = apply_actum(&onto, &actum)?;
         remapped.insert(source.id.clone(), actum.id.clone());
         parent = actum.id.clone();
         committed.push(actum);
@@ -116,8 +118,25 @@ pub fn merge_conflicts(base: &Projection, left: &[Actum], right: &[Actum]) -> Ve
             if left_block.commutes() && right_block.commutes() {
                 continue;
             }
-            let lr = apply_actum(&apply_actum(base, left_actum), right_actum);
-            let rl = apply_actum(&apply_actum(base, right_actum), left_actum);
+            if left_actum.supersedes.is_some() || right_actum.supersedes.is_some() {
+                conflicts.push(MergeConflict {
+                    left: left_actum.id.clone(),
+                    right: right_actum.id.clone(),
+                    left_block,
+                    right_block,
+                });
+                continue;
+            }
+            let lr = apply_actum(
+                &apply_actum(base, left_actum).expect("revision handled above"),
+                right_actum,
+            )
+            .expect("revision handled above");
+            let rl = apply_actum(
+                &apply_actum(base, right_actum).expect("revision handled above"),
+                left_actum,
+            )
+            .expect("revision handled above");
             let overlaps = left_actum
                 .references
                 .iter()
@@ -175,7 +194,7 @@ pub fn merge_commuting_suffix<S: ActaStore>(
     let mut committed = Vec::with_capacity(artifacts.len());
     for (source_id, artifact) in artifacts {
         let context =
-            acta_boundary::render_trace_budgeted(store, &projection, &parent, artifact.block(), 0);
+            acta_boundary::render_trace_budgeted(store, &projection, &parent, artifact.block(), 0)?;
         validate(
             &artifact,
             artifact.block(),
@@ -199,7 +218,7 @@ pub fn merge_commuting_suffix<S: ActaStore>(
             input_hash(artifact.block(), &projection, &metadata).expect("input identity");
         let actum = Actum::success(parent, input_hash, artifact, None, metadata, 0);
         store.append(actum.clone())?;
-        projection = apply_actum(&projection, &actum);
+        projection = apply_actum(&projection, &actum)?;
         parent = actum.id.clone();
         committed.push(actum);
     }

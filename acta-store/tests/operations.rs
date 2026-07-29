@@ -9,7 +9,7 @@ fn append_fixture<S: ActaStore>(store: &mut S, actum: &mut Actum) {
             .into_iter()
             .filter(|ancestor| &ancestor.id != old)
             .fold(store.root_projection().clone(), |projection, ancestor| {
-                apply_actum(&projection, ancestor)
+                apply_actum(&projection, ancestor).unwrap()
             })
     } else {
         project(store, store.root_projection(), &actum.parent).unwrap()
@@ -20,7 +20,8 @@ fn append_fixture<S: ActaStore>(store: &mut S, actum: &mut Actum) {
         &actum.parent,
         actum.block_type(),
         actum.metadata.token_budget.unwrap_or(0),
-    );
+    )
+    .unwrap();
     if let Some(Artifact::Aggregate(aggregate)) = &actum.artifact {
         context
             .material
@@ -292,7 +293,7 @@ fn merge_conflicts_are_semantic_not_block_name_based() {
     assert!(merge_conflicts(&Projection::default(), &[left], &[right]).is_empty());
 
     let target = claim(ActId::root(), "target");
-    let base = apply_actum(&Projection::default(), &target);
+    let base = apply_actum(&Projection::default(), &target).unwrap();
     let critique = Actum::success(
         target.id.clone(),
         "critique".into(),
@@ -696,4 +697,37 @@ fn trusted_historical_load_is_explicit_and_normal_load_is_strict() {
     let loaded = JsonlStore::open_trusted_historical(&path, Projection::default()).unwrap();
     let projected = project(&loaded, loaded.root_projection(), &actum.id).unwrap();
     assert_eq!(projected.control.pipeline_position, 1);
+}
+
+#[test]
+fn replay_rejects_missing_supersedes_target() {
+    #[derive(Default)]
+    struct View(BTreeMap<ActId, Actum>);
+    impl TraceView for View {
+        fn get(&self, id: &ActId) -> Option<&Actum> {
+            self.0.get(id)
+        }
+    }
+
+    let missing = ActId("missing-revision-target".into());
+    let revision = Actum::success(
+        ActId::root(),
+        "input".into(),
+        Artifact::Thought(Thought {
+            text: "revision".into(),
+        }),
+        Some(missing.clone()),
+        Metadata::default(),
+        1,
+    );
+    let mut session = Session::new("goal");
+    session.record(&revision);
+    session.branches.insert("main".into(), revision.id.clone());
+    session.frontier.clear();
+    session.frontier.insert(revision.id.clone());
+    let tip = revision.id.clone();
+    let view = View(BTreeMap::from([(revision.id.clone(), revision)]));
+
+    let error = replay_checked(&session, &view, &tip).unwrap_err();
+    assert!(matches!(error, ReplayError::Integrity(message) if message.contains(&missing.0)));
 }

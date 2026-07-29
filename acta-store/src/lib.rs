@@ -29,6 +29,8 @@ pub enum StoreError {
     Metadata(String),
     #[error("unsupported recorded render policy: {0}")]
     RenderPolicy(String),
+    #[error(transparent)]
+    RenderTrace(#[from] acta_boundary::RenderTraceError),
     #[error("unsupported recorded validation policy: {0}")]
     ValidationPolicy(String),
     #[error("unsupported recorded serialization policy: {0}")]
@@ -145,8 +147,7 @@ impl MemoryStore {
                 actum.block_type(),
                 &actum.metadata.stages.render,
                 token_budget,
-            )
-            .map_err(|error| StoreError::RenderPolicy(error.0))?;
+            )?;
             self.verify_input_identity(actum, &projection, &context)?;
         }
         if let Some(artifact) = &actum.artifact {
@@ -160,8 +161,7 @@ impl MemoryStore {
                 artifact.block(),
                 &actum.metadata.stages.render,
                 token_budget,
-            )
-            .map_err(|error| StoreError::RenderPolicy(error.0))?;
+            )?;
             if let Artifact::Aggregate(aggregate) = artifact {
                 context
                     .material
@@ -220,7 +220,7 @@ impl MemoryStore {
             .into_iter()
             .filter(|ancestor| !superseded.contains(&ancestor.id))
             .fold(self.root.clone(), |projection, ancestor| {
-                apply_actum(&projection, ancestor)
+                apply_effective_actum(&projection, ancestor)
             }))
     }
     fn append_historical(&mut self, actum: Actum) -> Result<(), StoreError> {

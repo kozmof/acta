@@ -1,7 +1,7 @@
 use crate::{instruction, obligations};
 use acta_core::{
-    parent_path, ActId, Artifact, BlockType, Context, Exhibit, ExhibitRole, Move, Projection,
-    TraceView,
+    parent_path, ActId, Artifact, BlockType, Context, Exhibit, ExhibitRole, FoldError, Move,
+    Projection, TraceView,
 };
 use std::collections::BTreeSet;
 
@@ -12,6 +12,14 @@ pub use acta_core::{
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("unsupported render policy version: {0}")]
 pub struct UnsupportedRenderPolicy(pub String);
+
+#[derive(Debug, thiserror::Error)]
+pub enum RenderTraceError {
+    #[error(transparent)]
+    Policy(#[from] UnsupportedRenderPolicy),
+    #[error(transparent)]
+    Fold(#[from] FoldError),
+}
 
 fn legal_target(projection: &Projection, block: BlockType, id: &acta_core::ActId) -> bool {
     match block {
@@ -145,10 +153,9 @@ pub fn render_trace_budgeted<V: TraceView>(
     tip: &ActId,
     block: BlockType,
     token_budget: u64,
-) -> Context {
+) -> Result<Context, FoldError> {
     let mut context = render_active_budgeted(projection, block, 0);
-    context.material = parent_path(view, tip)
-        .unwrap_or_default()
+    context.material = parent_path(view, tip)?
         .into_iter()
         .filter_map(|actum| {
             actum
@@ -169,7 +176,7 @@ pub fn render_trace_budgeted<V: TraceView>(
         })
         .collect();
     context.material = limit_material(context.material, token_budget);
-    context
+    Ok(context)
 }
 
 /// Reconstruct a historical context using the policy recorded on an actum.
@@ -192,7 +199,7 @@ pub fn render_trace_versioned<V: TraceView>(
     block: BlockType,
     version: &str,
     token_budget: u64,
-) -> Result<Context, UnsupportedRenderPolicy> {
+) -> Result<Context, RenderTraceError> {
     match version {
         RENDER_POLICY_VERSION => Ok(render_trace_budgeted(
             view,
@@ -200,7 +207,7 @@ pub fn render_trace_versioned<V: TraceView>(
             tip,
             block,
             token_budget,
-        )),
-        other => Err(UnsupportedRenderPolicy(other.to_owned())),
+        )?),
+        other => Err(UnsupportedRenderPolicy(other.to_owned()).into()),
     }
 }

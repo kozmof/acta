@@ -685,7 +685,7 @@ where
                 &parent,
                 block,
                 self.producer.render_token_budget(),
-            );
+            )?;
             let prompt = encode(&context);
             let input_hash = self.input_hash(block, &projection, sample_index, &context);
             let call_started = Instant::now();
@@ -873,7 +873,7 @@ where
                 parent,
                 *block,
                 self.producer.render_token_budget(),
-            );
+            )?;
             let input_hash = self.input_hash(*block, &projection, None, &context);
             if self.cache.get(&input_hash).await.is_some() {
                 continue;
@@ -925,7 +925,7 @@ where
             &parent,
             block,
             self.producer.render_token_budget(),
-        );
+        )?;
         let prompt = encode(&context);
         let fanout_started = Instant::now();
         let mut tasks = Vec::with_capacity(samples);
@@ -1326,7 +1326,7 @@ where
             &parent,
             BlockType::Aggregate,
             self.producer.render_token_budget(),
-        );
+        )?;
         aggregate_context
             .material
             .extend(siblings.iter().map(|(id, artifact)| Exhibit {
@@ -1425,7 +1425,7 @@ where
             &parent,
             BlockType::Aggregate,
             self.producer.render_token_budget(),
-        );
+        )?;
         context
             .material
             .extend(siblings.iter().map(|(id, artifact)| Exhibit {
@@ -1991,7 +1991,7 @@ where
                     &cursor,
                     artifact.block(),
                     0,
-                );
+                )?;
                 let variation = ("visibility-replay", &source.id);
                 let metadata = self.with_input_identity(
                     Metadata {

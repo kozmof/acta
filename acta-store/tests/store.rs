@@ -8,7 +8,7 @@ fn prepare_fixture<S: ActaStore>(store: &S, actum: &mut Actum) {
             .into_iter()
             .filter(|ancestor| &ancestor.id != old)
             .fold(store.root_projection().clone(), |projection, ancestor| {
-                apply_actum(&projection, ancestor)
+                apply_actum(&projection, ancestor).unwrap()
             })
     } else {
         project(store, store.root_projection(), &actum.parent).unwrap()
@@ -19,7 +19,8 @@ fn prepare_fixture<S: ActaStore>(store: &S, actum: &mut Actum) {
         &actum.parent,
         actum.block_type(),
         actum.metadata.token_budget.unwrap_or(0),
-    );
+    )
+    .unwrap();
     let nonce = actum.input_hash.clone();
     let mut metadata = actum.metadata.clone();
     metadata.input_identity = Some(InputIdentity::new(InputKind::Proposal, &context, &nonce));
@@ -379,7 +380,8 @@ fn store_requires_and_verifies_every_live_input_identity() {
         &ActId::root(),
         BlockType::Thought,
         0,
-    );
+    )
+    .unwrap();
     let mut metadata = Metadata {
         producer: ProducerKind::Mock,
         ..Metadata::default()

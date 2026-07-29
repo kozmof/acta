@@ -60,4 +60,6 @@ pub enum EngineError {
     UnknownBranch(String),
     #[error("system error: {0}")]
     System(String),
+    #[error(transparent)]
+    Fold(#[from] acta_core::FoldError),
 }

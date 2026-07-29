@@ -102,7 +102,22 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
     p
 }
 
-pub fn apply_actum(projection: &Projection, actum: &Actum) -> Projection {
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("superseding actum {0} requires normalized refolding")]
+pub struct IncrementalApplyError(pub ActId);
+
+pub fn apply_actum(
+    projection: &Projection,
+    actum: &Actum,
+) -> Result<Projection, IncrementalApplyError> {
+    if actum.supersedes.is_some() {
+        return Err(IncrementalApplyError(actum.id.clone()));
+    }
+    Ok(apply_effective_actum(projection, actum))
+}
+
+#[doc(hidden)]
+pub fn apply_effective_actum(projection: &Projection, actum: &Actum) -> Projection {
     let Some(artifact) = &actum.artifact else {
         // Failed executions are outside the Artifact sum and skipped by the fold.
         return projection.clone();

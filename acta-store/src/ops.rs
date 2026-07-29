@@ -80,6 +80,29 @@ pub fn verify_session<V: TraceView>(session: &Session, view: &V) -> Result<(), R
                 "session actum {id} has an external reference {reference}"
             )));
         }
+        if let Some(superseded) = &actum.supersedes {
+            let Some(old) = view.get(superseded) else {
+                return Err(ReplayError::Integrity(format!(
+                    "session actum {id} supersedes missing actum {superseded}"
+                )));
+            };
+            if !session.acta.contains(superseded) {
+                return Err(ReplayError::Integrity(format!(
+                    "session actum {id} supersedes external actum {superseded}"
+                )));
+            }
+            if old.block_type() != actum.block_type() {
+                return Err(ReplayError::Integrity(format!(
+                    "session actum {id} revises a different block type"
+                )));
+            }
+            let path = acta_core::parent_path(view, &actum.parent)?;
+            if !path.iter().any(|ancestor| &ancestor.id == superseded) {
+                return Err(ReplayError::Integrity(format!(
+                    "session actum {id} supersedes non-ancestor {superseded}"
+                )));
+            }
+        }
     }
     for (name, position) in &session.branches {
         if position != &ActId::root() && !session.acta.contains(position) {

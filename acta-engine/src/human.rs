@@ -17,7 +17,7 @@ pub fn inject_human<S: ActaStore>(
         .ok_or_else(|| super::EngineError::UnknownBranch(branch.to_owned()))?;
     let projection = replay_checked(session, store, &parent)
         .map_err(|error| super::EngineError::System(error.to_string()))?;
-    let context = render_trace_budgeted(store, &projection, &parent, block, 0);
+    let context = render_trace_budgeted(store, &projection, &parent, block, 0)?;
     let (artifact, mut metadata) =
         human_artifact(raw, block, &context, &projection, store, &parent)?;
     metadata.producer = ProducerKind::Human;
