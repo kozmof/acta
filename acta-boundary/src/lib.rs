@@ -152,10 +152,11 @@ pub fn aggregate_vote(siblings: &[(ActId, Artifact)]) -> Result<Artifact, Produc
         let e = groups.entry(class).or_insert((0, a));
         e.0 += 1;
     }
+    let winner =
+        vote_winner(&distribution).ok_or_else(|| ProduceError::Other("empty vote".into()))?;
     let result = groups
-        .into_iter()
-        .max_by(|a, b| a.1 .0.cmp(&b.1 .0).then_with(|| b.0.cmp(&a.0)))
-        .map(|(_, (_, artifact))| artifact.clone())
+        .remove(winner)
+        .map(|(_, artifact)| artifact.clone())
         .ok_or_else(|| ProduceError::Other("empty vote".into()))?;
     Ok(Artifact::Aggregate(Aggregate {
         strategy: Strategy::Vote,

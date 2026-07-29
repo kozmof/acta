@@ -232,6 +232,14 @@ pub fn validate<V: ValidationView>(
                     "must be non-empty",
                 ));
             }
+            let unique_siblings: BTreeSet<_> = x.siblings.iter().cloned().collect();
+            if unique_siblings.len() != x.siblings.len() {
+                return Err(Reject::new(
+                    "aggregate.siblings",
+                    "siblings",
+                    "must contain distinct actum ids",
+                ));
+            }
             let expected_inner = x.result.block();
             match x.strategy {
                 Strategy::Vote if expected_inner != BlockType::Decision => {
@@ -263,8 +271,7 @@ pub fn validate<V: ValidationView>(
                 }
             }
             let keys: BTreeSet<_> = x.distribution.keys().cloned().collect();
-            let siblings: BTreeSet<_> = x.siblings.iter().cloned().collect();
-            if keys != siblings {
+            if keys != unique_siblings {
                 return Err(Reject::new(
                     "distribution.total",
                     "distribution",

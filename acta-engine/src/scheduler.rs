@@ -48,7 +48,7 @@ pub struct PipelineGraph {
 }
 
 impl PipelineGraph {
-    pub fn linearize(&self) -> Result<Vec<PipelineNode>, super::EngineError> {
+    pub fn topological_nodes(&self) -> Result<Vec<PipelineGraphNode>, super::EngineError> {
         let ids = self
             .nodes
             .iter()
@@ -71,7 +71,6 @@ impl PipelineGraph {
         }
         let mut emitted = BTreeSet::new();
         let mut output = Vec::with_capacity(self.nodes.len());
-        let mut ordered_ids = Vec::with_capacity(self.nodes.len());
         while output.len() < self.nodes.len() {
             let next = self
                 .nodes
@@ -84,22 +83,41 @@ impl PipelineGraph {
                 ));
             };
             emitted.insert(next.id.clone());
-            ordered_ids.push(next.id.clone());
-            output.push(next.node.clone());
-        }
-        for pair in ordered_ids.windows(2) {
-            let node = self
-                .nodes
-                .iter()
-                .find(|node| node.id == pair[1])
-                .expect("known node");
-            if !node.after.contains(&pair[0]) {
-                return Err(super::EngineError::InvalidPipelineGraph(
-                    "independent DAG nodes require branch-aware execution".into(),
-                ));
-            }
+            output.push(next.clone());
         }
         Ok(output)
+    }
+
+    pub fn linearize(&self) -> Result<Vec<PipelineNode>, super::EngineError> {
+        Ok(self
+            .topological_nodes()?
+            .into_iter()
+            .map(|node| node.node)
+            .collect())
+    }
+
+    fn is_linear_chain(&self) -> bool {
+        if self.nodes.is_empty() {
+            return false;
+        }
+        let roots = self
+            .nodes
+            .iter()
+            .filter(|node| node.after.is_empty())
+            .count();
+        let edges = self
+            .nodes
+            .iter()
+            .map(|node| node.after.len())
+            .sum::<usize>();
+        let mut successor_counts = BTreeMap::<&str, usize>::new();
+        for dependency in self.nodes.iter().flat_map(|node| node.after.iter()) {
+            *successor_counts.entry(dependency.as_str()).or_default() += 1;
+        }
+        roots == 1
+            && edges == self.nodes.len() - 1
+            && self.nodes.iter().all(|node| node.after.len() <= 1)
+            && successor_counts.values().all(|count| *count <= 1)
     }
 }
 
@@ -122,6 +140,11 @@ impl ExecutablePipeline {
         budget: super::Budget,
         max_retries: usize,
     ) -> Result<Self, super::EngineError> {
+        if !graph.is_linear_chain() {
+            return Err(super::EngineError::InvalidPipelineGraph(
+                "use Scheduler::run_graph for a branching pipeline graph".into(),
+            ));
+        }
         let pipeline = Self {
             nodes: graph.linearize()?,
             budget,
@@ -247,6 +270,20 @@ pub struct ComposedRun {
 }
 
 #[derive(Clone, Debug)]
+pub struct GraphRunReport {
+    pub branches: BTreeMap<String, ActId>,
+}
+
+#[derive(Clone, Debug)]
+pub struct VisibilityAblationRun {
+    pub branch: String,
+    pub base: ActId,
+    pub tip: ActId,
+    pub invalidated: BTreeSet<ActId>,
+    pub reproposed: Vec<ActId>,
+}
+
+#[derive(Clone, Debug)]
 pub struct RunReport {
     pub branch: String,
     pub tip: ActId,
@@ -340,6 +377,31 @@ where
     pub fn with_adaptive_fan_out(mut self, adaptive: Arc<dyn AdaptiveFanOut>) -> Self {
         self.adaptive = adaptive;
         self
+    }
+
+    fn initialize_accounting(&mut self) {
+        self.started = Instant::now();
+        self.successful = self
+            .session
+            .acta
+            .iter()
+            .filter_map(|id| self.store.get(id))
+            .filter(|actum| matches!(actum.execution, Execution::Success))
+            .count() as u64;
+        self.failed = self
+            .session
+            .acta
+            .iter()
+            .filter_map(|id| self.store.get(id))
+            .filter(|actum| matches!(actum.execution, Execution::Failure { .. }))
+            .count() as u64;
+        self.cost_micros = self
+            .session
+            .acta
+            .iter()
+            .filter_map(|id| self.store.get(id))
+            .map(|actum| actum.metadata.cost_micros)
+            .sum();
     }
 
     fn gate(&self, budget: &super::Budget) -> Result<(), super::EngineError> {
@@ -1149,31 +1211,10 @@ where
         pipeline: &ExecutablePipeline,
     ) -> Result<RunReport, super::EngineError> {
         pipeline.validate()?;
-        self.started = Instant::now();
         self.session
             .verify_version()
             .map_err(super::EngineError::System)?;
-        self.successful = self
-            .session
-            .acta
-            .iter()
-            .filter_map(|id| self.store.get(id))
-            .filter(|a| matches!(a.execution, Execution::Success))
-            .count() as u64;
-        self.failed = self
-            .session
-            .acta
-            .iter()
-            .filter_map(|id| self.store.get(id))
-            .filter(|a| matches!(a.execution, Execution::Failure { .. }))
-            .count() as u64;
-        self.cost_micros = self
-            .session
-            .acta
-            .iter()
-            .filter_map(|id| self.store.get(id))
-            .map(|a| a.metadata.cost_micros)
-            .sum();
+        self.initialize_accounting();
         let initial_successful = self.successful;
         let initial_failed = self.failed;
         let initial_cost = self.cost_micros;
@@ -1282,6 +1323,146 @@ where
             cost_micros: self.cost_micros - initial_cost,
             halted,
             vote_analyses: analyses,
+        })
+    }
+
+    /// Execute heterogeneous independent graph nodes on separate branches.
+    /// A node with one dependency extends that dependency's tip. A multi-parent
+    /// node is accepted only when all dependencies resolve to the same position;
+    /// divergent tips require an explicit Aggregate or merge operation.
+    pub async fn run_graph(
+        &mut self,
+        branch_prefix: &str,
+        graph: &PipelineGraph,
+        budget: &super::Budget,
+        max_retries: usize,
+    ) -> Result<GraphRunReport, super::EngineError> {
+        self.session
+            .verify_version()
+            .map_err(super::EngineError::System)?;
+        self.initialize_accounting();
+        let base = self
+            .session
+            .branches
+            .get(branch_prefix)
+            .cloned()
+            .unwrap_or_else(ActId::root);
+        let mut tips = BTreeMap::<String, ActId>::new();
+        for graph_node in graph.topological_nodes()? {
+            let dependencies = graph_node
+                .after
+                .iter()
+                .map(|id| {
+                    tips.get(id).cloned().ok_or_else(|| {
+                        super::EngineError::InvalidPipelineGraph(format!(
+                            "dependency {id} has no executed tip"
+                        ))
+                    })
+                })
+                .collect::<Result<BTreeSet<_>, _>>()?;
+            let parent = match dependencies.len() {
+                0 => base.clone(),
+                1 => dependencies.iter().next().expect("one dependency").clone(),
+                _ => {
+                    return Err(super::EngineError::InvalidPipelineGraph(
+                        "divergent dependencies require an explicit aggregate or merge".into(),
+                    ))
+                }
+            };
+            let branch = format!("{branch_prefix}-{}", graph_node.id);
+            self.session.branch(&branch, parent.clone());
+            let actum = match graph_node.node {
+                PipelineNode::Block(block) => {
+                    self.propose_one(parent, block, None, 0, max_retries, budget)
+                        .await?
+                }
+                PipelineNode::FanOut {
+                    block,
+                    samples,
+                    strategy,
+                } => {
+                    self.fan_out(parent, (block, samples, strategy), max_retries, budget)
+                        .await?
+                        .0
+                }
+                PipelineNode::SubPipeline(nodes) => {
+                    let pipeline = ExecutablePipeline {
+                        nodes,
+                        budget: budget.clone(),
+                        max_retries,
+                    };
+                    let composed = self.run_composed_step(parent, 0, &pipeline).await?;
+                    self.store.get(&composed.tip).cloned().ok_or_else(|| {
+                        super::EngineError::System("composed graph tip is missing".into())
+                    })?
+                }
+            };
+            acta_store::advance_branch(self.session, &branch, &actum);
+            tips.insert(graph_node.id, actum.id);
+        }
+        Ok(GraphRunReport { branches: tips })
+    }
+
+    /// Remove a target from an addressed path and re-propose every later
+    /// stochastic actum whose reconstructed context saw it. The original path
+    /// remains immutable; results are written to a new branch.
+    pub async fn run_visibility_ablation(
+        &mut self,
+        original_tip: &ActId,
+        target: &ActId,
+        new_branch: &str,
+        budget: &super::Budget,
+        max_retries: usize,
+    ) -> Result<VisibilityAblationRun, super::EngineError> {
+        self.session
+            .verify_version()
+            .map_err(super::EngineError::System)?;
+        self.initialize_accounting();
+        let invalidated = crate::visibility_cone(
+            self.store,
+            &self.session.root,
+            &self.session.acta.iter().cloned().collect::<Vec<_>>(),
+            target,
+        )
+        .map_err(|error| super::EngineError::System(error.to_string()))?;
+        let path = parent_path(self.store, original_tip)
+            .map_err(|error| super::EngineError::System(error.to_string()))?;
+        if !path.iter().any(|actum| actum.id == *target) {
+            return Err(super::EngineError::System(format!(
+                "ablation target {target} is not on the addressed path"
+            )));
+        }
+        let target_actum = self.store.get(target).ok_or_else(|| {
+            super::EngineError::System(format!("unknown ablation target {target}"))
+        })?;
+        let base = target_actum.parent.clone();
+        let work = path
+            .into_iter()
+            .filter(|actum| actum.id != *target && invalidated.contains(&actum.id))
+            .filter_map(|actum| actum.block().map(|block| (actum.id.clone(), block)))
+            .collect::<Vec<_>>();
+        self.session.branch(new_branch, base.clone());
+        let mut cursor = base.clone();
+        let mut reproposed = Vec::new();
+        for (source, block) in work {
+            if block == BlockType::Aggregate {
+                return Err(super::EngineError::System(format!(
+                    "visibility ablation reached aggregate {source}; re-run its fan-out explicitly"
+                )));
+            }
+            let actum = self
+                .propose_one(cursor.clone(), block, None, 0, max_retries, budget)
+                .await?;
+            acta_store::advance_branch(self.session, new_branch, &actum);
+            cursor = actum.id.clone();
+            reproposed.push(cursor.clone());
+        }
+        Ok(VisibilityAblationRun {
+            branch: new_branch.into(),
+            base,
+            tip: cursor,
+            invalidated,
+            reproposed,
         })
     }
 

@@ -154,7 +154,8 @@ pub fn merge_commuting_suffix<S: ActaStore>(
     let mut parent = onto_tip.clone();
     let mut committed = Vec::with_capacity(artifacts.len());
     for (source_id, artifact) in artifacts {
-        let mut context = acta_boundary::render_active(&projection, artifact.block());
+        let mut context =
+            acta_boundary::render_trace_budgeted(store, &projection, &parent, artifact.block(), 0);
         context.move_.instruction = "commuting merge validation".into();
         validate(
             &artifact,

@@ -81,20 +81,24 @@ pub fn project_ablated<V: TraceView>(
         .filter(|a| !cone.contains(&a.id))
         .fold(root.clone(), |p, a| apply_actum(&p, a)))
 }
-pub fn vote_pivotality(a: &Aggregate) -> BTreeMap<ActId, bool> {
+pub fn vote_winner(distribution: &BTreeMap<ActId, String>) -> Option<&str> {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for outcome in a.distribution.values() {
+    for outcome in distribution.values() {
         *counts.entry(outcome).or_default() += 1;
     }
-    let winner = counts.iter().max_by_key(|(_, n)| *n).map(|(k, _)| *k);
+    counts
+        .into_iter()
+        .max_by(|left, right| left.1.cmp(&right.1).then_with(|| right.0.cmp(left.0)))
+        .map(|(outcome, _)| outcome)
+}
+pub fn vote_pivotality(a: &Aggregate) -> BTreeMap<ActId, bool> {
+    let winner = vote_winner(&a.distribution);
     a.distribution
-        .iter()
-        .map(|(id, removed)| {
-            let mut c = counts.clone();
-            if let Some(n) = c.get_mut(removed.as_str()) {
-                *n -= 1;
-            }
-            let next = c.iter().max_by_key(|(_, n)| *n).map(|(k, _)| *k);
+        .keys()
+        .map(|id| {
+            let mut reduced = a.distribution.clone();
+            reduced.remove(id);
+            let next = vote_winner(&reduced);
             (id.clone(), next != winner)
         })
         .collect()

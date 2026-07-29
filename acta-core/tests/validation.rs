@@ -243,3 +243,29 @@ fn output_grounds_require_actual_decision_acta() {
     .unwrap_err();
     assert_eq!(error.rule, "ref.type");
 }
+
+#[test]
+fn aggregate_siblings_must_be_distinct() {
+    let parent = id("parent");
+    let sibling = id("sibling");
+    let view = View {
+        blocks: BTreeMap::from([(sibling.clone(), BlockType::Thought)]),
+        parents: BTreeMap::from([(sibling.clone(), parent.clone())]),
+    };
+    let artifact = Artifact::Aggregate(Aggregate {
+        strategy: Strategy::Union,
+        result: Box::new(Artifact::Thought(Thought { text: "x".into() })),
+        siblings: vec![sibling.clone(), sibling.clone()],
+        distribution: BTreeMap::from([(sibling.clone(), "x".into())]),
+    });
+    let error = validate(
+        &artifact,
+        BlockType::Aggregate,
+        &context(BlockType::Aggregate, vec![(sibling, BlockType::Thought)]),
+        &Projection::new("goal"),
+        &view,
+        &parent,
+    )
+    .unwrap_err();
+    assert_eq!(error.rule, "aggregate.siblings");
+}

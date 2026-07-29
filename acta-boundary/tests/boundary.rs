@@ -139,3 +139,62 @@ fn deterministic_union_is_order_insensitive() {
     };
     assert_eq!(forward.result, reverse.result);
 }
+
+#[test]
+fn vote_and_pivotality_share_tie_breaking() {
+    let decision = |choice: &str| {
+        Artifact::Decision(Decision {
+            question: "q".into(),
+            choice: choice.into(),
+            rationale: "r".into(),
+            resolves: vec![],
+            route: Route::Continue,
+        })
+    };
+    let aggregate = aggregate_vote(&[
+        (ActId("a".into()), decision("a")),
+        (ActId("b".into()), decision("b")),
+    ])
+    .unwrap();
+    let Artifact::Aggregate(value) = aggregate else {
+        panic!("aggregate")
+    };
+    let Artifact::Decision(result) = value.result.as_ref() else {
+        panic!("decision")
+    };
+    assert_eq!(result.choice, "a");
+    let pivotal = vote_pivotality(&value);
+    assert!(pivotal[&ActId("a".into())]);
+    assert!(!pivotal[&ActId("b".into())]);
+}
+
+struct Backend;
+#[async_trait::async_trait]
+impl CompletionBackend for Backend {
+    fn identity(&self) -> String {
+        "fixture-llm".into()
+    }
+    fn sampling_parameters(&self) -> String {
+        "temperature=0".into()
+    }
+    async fn complete(&self, _: &str, _: Option<usize>) -> Result<StringProposal, ProduceError> {
+        Ok(StringProposal {
+            raw: "ok".into(),
+            cost_micros: 7,
+            tool_calls: vec![],
+        })
+    }
+}
+
+#[tokio::test]
+async fn standard_llm_blocks_forward_prompt_and_metadata() {
+    let blocks = StandardLlmBlocks::new(Backend, 2048);
+    let proposal = blocks
+        .propose_with_metadata("prompt", Some(2))
+        .await
+        .unwrap();
+    assert_eq!(proposal.raw, "ok");
+    assert_eq!(blocks.producer_kind(), ProducerKind::Llm);
+    assert_eq!(blocks.producer_identity(), "fixture-llm");
+    assert_eq!(blocks.render_token_budget(), 2048);
+}

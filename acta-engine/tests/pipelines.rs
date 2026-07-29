@@ -660,3 +660,77 @@ async fn reported_cost_over_ceiling_is_recorded_as_failure() {
     assert!(session.acta.contains(&failed.id));
     assert_eq!(session.branches["main"], ActId::root());
 }
+
+#[tokio::test]
+async fn heterogeneous_graph_nodes_execute_on_independent_branches() {
+    use std::collections::BTreeSet;
+    let producer = Arc::new(ContextProducer {
+        calls: AtomicUsize::new(0),
+        evidence_outcome: Outcome::Pass,
+        evidence_calls: AtomicUsize::new(0),
+    });
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let graph = PipelineGraph {
+        nodes: vec![
+            PipelineGraphNode {
+                id: "thought".into(),
+                node: PipelineNode::Block(BlockType::Thought),
+                after: BTreeSet::new(),
+            },
+            PipelineGraphNode {
+                id: "assumption".into(),
+                node: PipelineNode::Block(BlockType::Assumption),
+                after: BTreeSet::new(),
+            },
+        ],
+    };
+    let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_graph("main", &graph, &budget(), 0)
+        .await
+        .unwrap();
+    assert_eq!(report.branches.len(), 2);
+    for (node, tip) in report.branches {
+        assert_eq!(store.get(&tip).unwrap().parent, ActId::root(), "{node}");
+        assert_eq!(session.branches[&format!("main-{node}")], tip);
+    }
+}
+
+#[tokio::test]
+async fn visibility_ablation_reproposes_seen_descendants_on_a_new_branch() {
+    let producer = Arc::new(ContextProducer {
+        calls: AtomicUsize::new(0),
+        evidence_outcome: Outcome::Pass,
+        evidence_calls: AtomicUsize::new(0),
+    });
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::Block(BlockType::Claim),
+        ],
+        budget: budget(),
+        max_retries: 0,
+    };
+    Scheduler::new(&mut store, &mut session, producer.clone(), &cache)
+        .run("main", &pipeline)
+        .await
+        .unwrap();
+    let original_tip = session.branches["main"].clone();
+    let original_path = parent_path(&store, &original_tip).unwrap();
+    let target = original_path[0].id.clone();
+    let original_claim = original_path[1].id.clone();
+    let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_visibility_ablation(&original_tip, &target, "without-thought", &budget(), 0)
+        .await
+        .unwrap();
+    assert!(result.invalidated.contains(&target));
+    assert!(result.invalidated.contains(&original_claim));
+    assert_eq!(result.reproposed.len(), 1);
+    assert_eq!(store.get(&result.tip).unwrap().parent, ActId::root());
+    assert_ne!(result.tip, original_claim);
+    assert_eq!(session.branches["main"], original_tip);
+}

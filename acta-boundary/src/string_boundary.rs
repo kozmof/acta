@@ -77,3 +77,64 @@ pub fn encode(context: &Context) -> String {
 pub fn parse_raw(raw: &str) -> Result<serde_json::Value, ProduceError> {
     parse(raw)
 }
+
+/// Provider adapter used by the eleven standard LLM-backed blocks. Implement
+/// this trait for an SDK/client; Acta owns rendering, serialization, parsing,
+/// validation, and commit semantics around the returned completion.
+#[async_trait]
+pub trait CompletionBackend: Send + Sync {
+    fn identity(&self) -> String;
+    fn sampling_parameters(&self) -> String;
+    async fn complete(
+        &self,
+        prompt: &str,
+        sample_index: Option<usize>,
+    ) -> Result<StringProposal, ProduceError>;
+}
+
+/// A concrete producer for the fixed BlockType vocabulary. The block-specific
+/// renderer and schema instruction are already encoded in the prompt; this
+/// adapter supplies only the untyped LLM call.
+pub struct StandardLlmBlocks<B> {
+    backend: B,
+    token_budget: u64,
+}
+
+impl<B> StandardLlmBlocks<B> {
+    pub fn new(backend: B, token_budget: u64) -> Self {
+        Self {
+            backend,
+            token_budget,
+        }
+    }
+}
+
+#[async_trait]
+impl<B: CompletionBackend> StringPropose for StandardLlmBlocks<B> {
+    fn producer_kind(&self) -> acta_core::ProducerKind {
+        acta_core::ProducerKind::Llm
+    }
+    fn producer_identity(&self) -> String {
+        self.backend.identity()
+    }
+    fn sampling_parameters(&self) -> String {
+        self.backend.sampling_parameters()
+    }
+    fn render_token_budget(&self) -> u64 {
+        self.token_budget
+    }
+    async fn propose_str(
+        &self,
+        prompt: &str,
+        sample_index: Option<usize>,
+    ) -> Result<String, ProduceError> {
+        Ok(self.backend.complete(prompt, sample_index).await?.raw)
+    }
+    async fn propose_with_metadata(
+        &self,
+        prompt: &str,
+        sample_index: Option<usize>,
+    ) -> Result<StringProposal, ProduceError> {
+        self.backend.complete(prompt, sample_index).await
+    }
+}

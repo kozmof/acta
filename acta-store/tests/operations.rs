@@ -242,3 +242,60 @@ fn commuting_merge_rejects_non_commuting_suffix() {
     .unwrap_err();
     assert!(matches!(error, MergeError::NonCommuting(id) if id == source.id));
 }
+
+#[test]
+fn commuting_evidence_merges_with_its_pending_test_visible() {
+    let mut store = MemoryStore::new();
+    let claim = claim(ActId::root(), "claim");
+    store.append(claim.clone()).unwrap();
+    let test = Actum::success(
+        claim.id.clone(),
+        "test".into(),
+        Artifact::Test(Test {
+            target: claim.id.clone(),
+            procedure: "check".into(),
+            pass_condition: "yes".into(),
+        }),
+        None,
+        Metadata::default(),
+        1,
+    );
+    store.append(test.clone()).unwrap();
+    let source = Actum::success(
+        test.id.clone(),
+        "evidence".into(),
+        Artifact::Evidence(Evidence {
+            test: test.id.clone(),
+            observation: "yes".into(),
+            source: "source".into(),
+            outcome: Outcome::Pass,
+        }),
+        None,
+        Metadata::default(),
+        2,
+    );
+    let destination = Actum::success(
+        test.id.clone(),
+        "thought".into(),
+        Artifact::Thought(Thought {
+            text: "other work".into(),
+        }),
+        None,
+        Metadata::default(),
+        3,
+    );
+    store.append(source.clone()).unwrap();
+    store.append(destination.clone()).unwrap();
+    let committed = merge_commuting_suffix(
+        &mut store,
+        &Projection::new("goal"),
+        &destination.id,
+        &source.id,
+        &test.id,
+    )
+    .unwrap();
+    assert_eq!(committed.len(), 1);
+    assert_eq!(committed[0].parent, destination.id);
+    let projection = project(&store, &Projection::new("goal"), &committed[0].id).unwrap();
+    assert!(projection.passed_tests.contains(&test.id));
+}
