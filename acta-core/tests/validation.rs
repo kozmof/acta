@@ -269,3 +269,49 @@ fn aggregate_siblings_must_be_distinct() {
     .unwrap_err();
     assert_eq!(error.rule, "aggregate.siblings");
 }
+
+#[test]
+fn nested_aggregate_result_is_validated_recursively() {
+    let parent = id("parent");
+    let inner_sibling = id("inner-sibling");
+    let outer_sibling = id("outer-sibling");
+    let view = View {
+        blocks: BTreeMap::from([
+            (inner_sibling.clone(), BlockType::Thought),
+            (outer_sibling.clone(), BlockType::Aggregate),
+        ]),
+        parents: BTreeMap::from([
+            (inner_sibling.clone(), parent.clone()),
+            (outer_sibling.clone(), parent.clone()),
+        ]),
+    };
+    let inner = Artifact::Aggregate(Aggregate {
+        strategy: Strategy::Union,
+        result: Box::new(Artifact::Thought(Thought {
+            text: "joined".into(),
+        })),
+        siblings: vec![inner_sibling.clone()],
+        distribution: BTreeMap::from([(inner_sibling.clone(), "class".into())]),
+    });
+    let artifact = Artifact::Aggregate(Aggregate {
+        strategy: Strategy::Rank,
+        result: Box::new(inner),
+        siblings: vec![outer_sibling.clone()],
+        distribution: BTreeMap::from([(outer_sibling.clone(), "1".into())]),
+    });
+    validate(
+        &artifact,
+        BlockType::Aggregate,
+        &context(
+            BlockType::Aggregate,
+            vec![
+                (inner_sibling, BlockType::Thought),
+                (outer_sibling, BlockType::Aggregate),
+            ],
+        ),
+        &Projection::new("goal"),
+        &view,
+        &parent,
+    )
+    .unwrap();
+}

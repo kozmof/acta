@@ -217,13 +217,6 @@ pub fn validate<V: ValidationView>(
             }
         }
         Artifact::Aggregate(x) => {
-            if x.result.block() == BlockType::Aggregate {
-                return Err(Reject::new(
-                    "aggregate.recursion",
-                    "result",
-                    "nested aggregates are forbidden",
-                ));
-            }
             validate(&x.result, x.result.block(), ctx, p, view, parent)?;
             if x.siblings.is_empty() {
                 return Err(Reject::new(

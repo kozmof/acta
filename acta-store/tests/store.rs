@@ -49,7 +49,7 @@ fn branches_refold_without_leaking() {
 }
 
 #[test]
-fn store_supports_general_and_branching_revisions() {
+fn store_requires_same_fiber_branching_revisions() {
     let mut store = MemoryStore::new();
     let old = Actum::success(
         ActId::root(),
@@ -61,14 +61,11 @@ fn store_supports_general_and_branching_revisions() {
     );
     store.append(old.clone()).unwrap();
 
-    for (timestamp, premise) in [(11, "left"), (12, "right")] {
+    for (timestamp, text) in [(11, "left"), (12, "right")] {
         let revision = Actum::success(
             ActId::root(),
-            format!("revision-{premise}"),
-            Artifact::Assumption(Assumption {
-                premise: premise.into(),
-                scope: "scope".into(),
-            }),
+            format!("revision-{text}"),
+            Artifact::Thought(Thought { text: text.into() }),
             Some(old.id.clone()),
             Metadata::default(),
             timestamp,
@@ -76,13 +73,29 @@ fn store_supports_general_and_branching_revisions() {
         store.append(revision).unwrap();
     }
 
+    let wrong_block = Actum::success(
+        ActId::root(),
+        "wrong-block".into(),
+        Artifact::Assumption(Assumption {
+            premise: "p".into(),
+            scope: "s".into(),
+        }),
+        Some(old.id.clone()),
+        Metadata::default(),
+        13,
+    );
+    assert!(matches!(
+        store.append(wrong_block),
+        Err(StoreError::SupersedesBlockMismatch { .. })
+    ));
+
     let missing = Actum::success(
         ActId::root(),
         "missing".into(),
         Artifact::Thought(Thought { text: "new".into() }),
         Some(ActId("unknown".into())),
         Metadata::default(),
-        13,
+        14,
     );
     assert!(matches!(
         store.append(missing),
@@ -95,7 +108,7 @@ fn store_supports_general_and_branching_revisions() {
         Artifact::Thought(Thought { text: "new".into() }),
         Some(old.id),
         Metadata::default(),
-        14,
+        15,
     );
     assert!(matches!(
         store.append(wrong_position),

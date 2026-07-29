@@ -214,3 +214,66 @@ fn aggregate_preserves_inconclusive_pipeline_control() {
     let projected = apply(&root, &id("aggregate"), &aggregate);
     assert_eq!(projected.control.pipeline_position, 0);
 }
+
+#[test]
+fn supersedes_replaces_test_and_output_indexes() {
+    let old_test = Actum::success(
+        ActId::root(),
+        "old-test".into(),
+        Artifact::Test(Test {
+            target: id("claim"),
+            procedure: "old".into(),
+            pass_condition: "pass".into(),
+        }),
+        None,
+        Metadata::default(),
+        1,
+    );
+    let projected = apply_actum(&Projection::new("goal"), &old_test);
+    let new_test = Actum::success(
+        ActId::root(),
+        "new-test".into(),
+        Artifact::Test(Test {
+            target: id("claim"),
+            procedure: "new".into(),
+            pass_condition: "pass".into(),
+        }),
+        Some(old_test.id.clone()),
+        Metadata::default(),
+        2,
+    );
+    let projected = apply_actum(&projected, &new_test);
+    assert!(!projected.pending_tests.contains_key(&old_test.id));
+    assert!(projected.pending_tests.contains_key(&new_test.id));
+
+    let old_output = Actum::success(
+        ActId::root(),
+        "old-output".into(),
+        Artifact::Output(Output {
+            deliverable: "old".into(),
+            grounds: vec![],
+        }),
+        None,
+        Metadata::default(),
+        3,
+    );
+    let projected = apply_actum(&Projection::new("goal"), &old_output);
+    let new_output = Actum::success(
+        ActId::root(),
+        "new-output".into(),
+        Artifact::Output(Output {
+            deliverable: "new".into(),
+            grounds: vec![],
+        }),
+        Some(old_output.id.clone()),
+        Metadata::default(),
+        4,
+    );
+    let projected = apply_actum(&projected, &new_output);
+    assert!(!projected.outputs.contains_key(&old_output.id));
+    assert_eq!(
+        projected.outputs.get(&new_output.id).map(String::as_str),
+        Some("new")
+    );
+    assert!(projected.completable);
+}

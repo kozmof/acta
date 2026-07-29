@@ -41,6 +41,11 @@ pub enum StoreError {
     MissingSupersedes(ActId),
     #[error("revision parent must equal the superseded actum parent: expected={expected}, actual={actual}")]
     SupersedesParentMismatch { expected: ActId, actual: ActId },
+    #[error("revision block must match the superseded actum block: expected={expected:?}, actual={actual:?}")]
+    SupersedesBlockMismatch {
+        expected: BlockType,
+        actual: BlockType,
+    },
     #[error("store root cannot change after acta have been appended")]
     RootImmutable,
     #[error("unknown session position: {0}")]
@@ -165,6 +170,12 @@ impl MemoryStore {
             return Err(StoreError::SupersedesParentMismatch {
                 expected: old.parent.clone(),
                 actual: actum.parent.clone(),
+            });
+        }
+        if actum.block != old.block {
+            return Err(StoreError::SupersedesBlockMismatch {
+                expected: old.block,
+                actual: actum.block,
             });
         }
         Ok(())

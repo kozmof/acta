@@ -84,13 +84,29 @@ pub fn apply_actum(projection: &Projection, actum: &Actum) -> Projection {
     };
     let mut p = apply(projection, &actum.id, artifact);
     if let Some(old) = &actum.supersedes {
-        remove_commitment(&mut p, old);
-        p.active.evidence.remove(old);
-        p.active.decisions.remove(old);
+        remove_artifact(&mut p, old);
         p.closed.superseded.insert(old.clone());
     }
     p
 }
+fn remove_artifact(p: &mut Projection, id: &ActId) {
+    remove_commitment(p, id);
+    p.active.evidence.remove(id);
+    p.active.decisions.remove(id);
+    p.pending_tests.remove(id);
+    p.passed_tests.remove(id);
+    p.inconclusive_tests.remove(id);
+    p.closed.failed_tests.remove(id);
+    p.aggregations.remove(id);
+    p.outputs.remove(id);
+    if p.outputs.is_empty() {
+        p.completable = false;
+    }
+    p.closed.contested.remove(id);
+    p.closed.refuted.remove(id);
+    p.closed.resolved.remove(id);
+}
+
 fn remove_commitment(p: &mut Projection, id: &ActId) {
     p.active.claims.remove(id);
     p.active.assumptions.remove(id);

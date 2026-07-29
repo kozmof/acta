@@ -1,5 +1,6 @@
 use acta_core::*;
 use acta_store::*;
+use std::collections::BTreeMap;
 
 fn claim(parent: ActId, statement: &str) -> Actum {
     Actum::success(
@@ -384,4 +385,88 @@ fn serialized_envelope_exposes_and_verifies_block_tag() {
         error,
         StoreError::Integrity(IntegrityError::BlockMismatch)
     ));
+}
+
+#[test]
+fn evaluation_reports_trace_stage_reference_and_branch_metrics() {
+    let mut store = MemoryStore::new();
+    let claim = claim(ActId::root(), "evaluated");
+    store.append(claim.clone()).unwrap();
+    let test = Actum::success(
+        claim.id.clone(),
+        "test".into(),
+        Artifact::Test(Test {
+            target: claim.id.clone(),
+            procedure: "check".into(),
+            pass_condition: "green".into(),
+        }),
+        None,
+        Metadata::default(),
+        1,
+    );
+    store.append(test.clone()).unwrap();
+    let mut evidence_metadata = Metadata::default();
+    evidence_metadata.cost_micros = 7;
+    evidence_metadata.latency_ms = 11;
+    let evidence = Actum::success(
+        test.id.clone(),
+        "evidence".into(),
+        Artifact::Evidence(Evidence {
+            test: test.id.clone(),
+            observation: "green".into(),
+            source: "fixture".into(),
+            outcome: Outcome::Pass,
+        }),
+        None,
+        evidence_metadata,
+        2,
+    );
+    store.append(evidence.clone()).unwrap();
+    let failed = Actum::failure(
+        evidence.id.clone(),
+        "failed".into(),
+        BlockType::Decision,
+        Reject {
+            rule: "parse.json".into(),
+            field: "$".into(),
+            detail: "malformed".into(),
+        },
+        Metadata::default(),
+        3,
+    );
+    store.append(failed.clone()).unwrap();
+
+    let ids = vec![
+        claim.id.clone(),
+        test.id.clone(),
+        evidence.id.clone(),
+        failed.id.clone(),
+    ];
+    let report = evaluate_trace(&store, &ids);
+    assert_eq!(report.execution_success_rate(), Some((3, 4)));
+    assert_eq!(report.test_pass_rate(), Some((1, 1)));
+    assert_eq!(report.downstream_references.get(&claim.id), Some(&1));
+    assert_eq!(report.downstream_references.get(&test.id), Some(&1));
+    assert_eq!(report.cost_micros, 7);
+    assert_eq!(report.latency_ms, 11);
+    assert_eq!(
+        report
+            .stages
+            .values()
+            .map(|stage| stage.parse_failures)
+            .sum::<u64>(),
+        1
+    );
+
+    let branches = evaluate_branches(
+        &store,
+        &Projection::new("goal"),
+        &BTreeMap::from([
+            ("successful".into(), evidence.id),
+            ("with_failure".into(), failed.id),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(branches["successful"].trace.acta, 3);
+    assert_eq!(branches["with_failure"].trace.acta, 4);
 }
