@@ -1,4 +1,4 @@
-use crate::{canonical_hash, Artifact, BlockType, Projection};
+use crate::{canonical_hash, Artifact, BlockType, Context, Projection};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -44,9 +44,20 @@ pub struct StageVersions {
     pub validate: String,
 }
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
-pub struct ProposalInputProof {
+#[serde(rename_all = "snake_case")]
+pub enum InputKind {
+    Proposal,
+    Human,
+    Aggregate,
+    Rebase,
+    Merge,
+    VisibilityReplay,
+}
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+pub struct InputIdentity {
+    pub kind: InputKind,
     pub context_digest: String,
-    pub sample_index: Option<usize>,
+    pub variation_digest: String,
 }
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub struct ToolCall {
@@ -70,7 +81,7 @@ pub struct Metadata {
     pub stages: StageVersions,
     pub token_budget: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proposal_input: Option<ProposalInputProof>,
+    pub input_identity: Option<InputIdentity>,
     pub raw_rejected: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composed_step: Option<ComposedStep>,
@@ -94,7 +105,7 @@ impl Default for Metadata {
                 validate: crate::VALIDATE_VERSION.into(),
             },
             token_budget: Some(0),
-            proposal_input: None,
+            input_identity: None,
             raw_rejected: None,
             composed_step: None,
             retry_count: 0,
@@ -105,14 +116,24 @@ impl Default for Metadata {
     }
 }
 
+impl InputIdentity {
+    pub fn new<T: serde::Serialize>(kind: InputKind, context: &Context, variation: &T) -> Self {
+        Self {
+            kind,
+            context_digest: canonical_hash(context),
+            variation_digest: canonical_hash(variation),
+        }
+    }
+}
+
 /// Build the memoization/input identity shared by every producer path.
-pub fn proposal_input_hash<T: serde::Serialize>(
+pub fn input_hash(
     block: BlockType,
     projection: &Projection,
     metadata: &Metadata,
-    variation: &T,
-) -> String {
-    canonical_hash(&(
+) -> Option<String> {
+    let identity = metadata.input_identity.as_ref()?;
+    Some(canonical_hash(&(
         block,
         projection,
         &metadata.stages,
@@ -120,8 +141,8 @@ pub fn proposal_input_hash<T: serde::Serialize>(
         &metadata.model,
         &metadata.sampling,
         metadata.token_budget,
-        variation,
-    ))
+        identity,
+    )))
 }
 
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]

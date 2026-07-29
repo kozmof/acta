@@ -1,10 +1,48 @@
 use acta_core::*;
 use acta_store::*;
 
+fn prepare_fixture<S: ActaStore>(store: &S, actum: &mut Actum) {
+    let projection = if let Some(old) = &actum.supersedes {
+        parent_path(store, &actum.parent)
+            .unwrap()
+            .into_iter()
+            .filter(|ancestor| &ancestor.id != old)
+            .fold(store.root_projection().clone(), |projection, ancestor| {
+                apply_actum(&projection, ancestor)
+            })
+    } else {
+        project(store, store.root_projection(), &actum.parent).unwrap()
+    };
+    let context = acta_boundary::render_trace_budgeted(
+        store,
+        &projection,
+        &actum.parent,
+        actum.block_type(),
+        actum.metadata.token_budget.unwrap_or(0),
+    );
+    let nonce = actum.input_hash.clone();
+    let mut metadata = actum.metadata.clone();
+    metadata.input_identity = Some(InputIdentity::new(InputKind::Proposal, &context, &nonce));
+    let input = input_hash(actum.block_type(), &projection, &metadata).unwrap();
+    *actum = Actum::success(
+        actum.parent.clone(),
+        input,
+        actum.artifact.clone().unwrap(),
+        actum.supersedes.clone(),
+        metadata,
+        actum.timestamp_ms,
+    );
+}
+
+fn append_fixture<S: ActaStore>(store: &mut S, actum: &mut Actum) {
+    prepare_fixture(store, actum);
+    store.append(actum.clone()).unwrap();
+}
+
 #[test]
 fn branches_refold_without_leaking() {
     let mut store = MemoryStore::new();
-    let base = Actum::success(
+    let mut base = Actum::success(
         ActId::root(),
         "base".into(),
         Artifact::Claim(Claim {
@@ -15,8 +53,8 @@ fn branches_refold_without_leaking() {
         Metadata::default(),
         0,
     );
-    store.append(base.clone()).unwrap();
-    let left = Actum::success(
+    append_fixture(&mut store, &mut base);
+    let mut left = Actum::success(
         base.id.clone(),
         "left".into(),
         Artifact::Assumption(Assumption {
@@ -27,7 +65,7 @@ fn branches_refold_without_leaking() {
         Metadata::default(),
         1,
     );
-    let right = Actum::success(
+    let mut right = Actum::success(
         base.id,
         "right".into(),
         Artifact::Hypothesis(Hypothesis {
@@ -38,8 +76,8 @@ fn branches_refold_without_leaking() {
         Metadata::default(),
         2,
     );
-    store.append(left.clone()).unwrap();
-    store.append(right.clone()).unwrap();
+    append_fixture(&mut store, &mut left);
+    append_fixture(&mut store, &mut right);
     let lp = project(&store, &Projection::new("goal"), &left.id).unwrap();
     let rp = project(&store, &Projection::new("goal"), &right.id).unwrap();
     assert_eq!(lp.active.assumptions.len(), 1);
@@ -51,7 +89,7 @@ fn branches_refold_without_leaking() {
 #[test]
 fn store_requires_same_fiber_ancestor_revisions() {
     let mut store = MemoryStore::new();
-    let old = Actum::success(
+    let mut old = Actum::success(
         ActId::root(),
         "old".into(),
         Artifact::Thought(Thought { text: "old".into() }),
@@ -59,8 +97,8 @@ fn store_requires_same_fiber_ancestor_revisions() {
         Metadata::default(),
         10,
     );
-    store.append(old.clone()).unwrap();
-    let intermediate = Actum::success(
+    append_fixture(&mut store, &mut old);
+    let mut intermediate = Actum::success(
         old.id.clone(),
         "intermediate".into(),
         Artifact::Thought(Thought {
@@ -70,10 +108,10 @@ fn store_requires_same_fiber_ancestor_revisions() {
         Metadata::default(),
         11,
     );
-    store.append(intermediate.clone()).unwrap();
+    append_fixture(&mut store, &mut intermediate);
 
     for (timestamp, text) in [(12, "left"), (13, "right")] {
-        let revision = Actum::success(
+        let mut revision = Actum::success(
             intermediate.id.clone(),
             format!("revision-{text}"),
             Artifact::Thought(Thought { text: text.into() }),
@@ -81,10 +119,10 @@ fn store_requires_same_fiber_ancestor_revisions() {
             Metadata::default(),
             timestamp,
         );
-        store.append(revision).unwrap();
+        append_fixture(&mut store, &mut revision);
     }
 
-    let wrong_block = Actum::success(
+    let mut wrong_block = Actum::success(
         intermediate.id.clone(),
         "wrong-block".into(),
         Artifact::Assumption(Assumption {
@@ -95,12 +133,13 @@ fn store_requires_same_fiber_ancestor_revisions() {
         Metadata::default(),
         14,
     );
+    prepare_fixture(&store, &mut wrong_block);
     assert!(matches!(
         store.append(wrong_block),
         Err(StoreError::SupersedesBlockMismatch { .. })
     ));
 
-    let missing = Actum::success(
+    let mut missing = Actum::success(
         ActId::root(),
         "missing".into(),
         Artifact::Thought(Thought { text: "new".into() }),
@@ -108,12 +147,13 @@ fn store_requires_same_fiber_ancestor_revisions() {
         Metadata::default(),
         15,
     );
+    prepare_fixture(&store, &mut missing);
     assert!(matches!(
         store.append(missing),
         Err(StoreError::MissingSupersedes(_))
     ));
 
-    let unrelated = Actum::success(
+    let mut unrelated = Actum::success(
         ActId::root(),
         "unrelated".into(),
         Artifact::Thought(Thought {
@@ -123,8 +163,8 @@ fn store_requires_same_fiber_ancestor_revisions() {
         Metadata::default(),
         16,
     );
-    store.append(unrelated.clone()).unwrap();
-    let wrong_position = Actum::success(
+    append_fixture(&mut store, &mut unrelated);
+    let mut wrong_position = Actum::success(
         unrelated.id,
         "wrong-position".into(),
         Artifact::Thought(Thought { text: "new".into() }),
@@ -132,6 +172,7 @@ fn store_requires_same_fiber_ancestor_revisions() {
         Metadata::default(),
         17,
     );
+    prepare_fixture(&store, &mut wrong_position);
     assert!(matches!(
         store.append(wrong_position),
         Err(StoreError::SupersedesNotAncestor { .. })
@@ -141,7 +182,7 @@ fn store_requires_same_fiber_ancestor_revisions() {
 #[test]
 fn store_rejects_semantically_invalid_artifacts() {
     let mut store = MemoryStore::new();
-    let invalid = Actum::success(
+    let mut invalid = Actum::success(
         ActId::root(),
         "invalid".into(),
         Artifact::Claim(Claim {
@@ -152,6 +193,7 @@ fn store_rejects_semantically_invalid_artifacts() {
         Metadata::default(),
         20,
     );
+    prepare_fixture(&store, &mut invalid);
     assert!(matches!(
         store.append(invalid),
         Err(StoreError::Semantic(Reject { rule, .. })) if rule == "content.presence"
@@ -161,7 +203,7 @@ fn store_rejects_semantically_invalid_artifacts() {
 #[test]
 fn store_reconstructs_recorded_visibility_for_ref_closure() {
     let mut store = MemoryStore::new();
-    let first = Actum::success(
+    let mut first = Actum::success(
         ActId::root(),
         "first".into(),
         Artifact::Claim(Claim {
@@ -172,8 +214,8 @@ fn store_reconstructs_recorded_visibility_for_ref_closure() {
         Metadata::default(),
         30,
     );
-    store.append(first.clone()).unwrap();
-    let second = Actum::success(
+    append_fixture(&mut store, &mut first);
+    let mut second = Actum::success(
         first.id.clone(),
         "second".into(),
         Artifact::Claim(Claim {
@@ -184,7 +226,7 @@ fn store_reconstructs_recorded_visibility_for_ref_closure() {
         Metadata::default(),
         31,
     );
-    store.append(second.clone()).unwrap();
+    append_fixture(&mut store, &mut second);
     let projection = project(&store, &Projection::new("goal"), &second.id).unwrap();
     let context = acta_boundary::render_active_budgeted(&projection, BlockType::Critique, 1);
     assert_eq!(context.material.len(), 1);
@@ -196,7 +238,7 @@ fn store_reconstructs_recorded_visibility_for_ref_closure() {
         token_budget: Some(1),
         ..Metadata::default()
     };
-    let critique = Actum::success(
+    let mut critique = Actum::success(
         second.id,
         "critique".into(),
         Artifact::Critique(Critique {
@@ -208,6 +250,7 @@ fn store_reconstructs_recorded_visibility_for_ref_closure() {
         metadata,
         32,
     );
+    prepare_fixture(&store, &mut critique);
     assert!(matches!(
         store.append(critique),
         Err(StoreError::Semantic(Reject { rule, .. })) if rule == "ref.closure"
@@ -237,7 +280,7 @@ fn store_rejects_incomplete_stage_metadata() {
 #[test]
 fn root_binding_and_session_positions_are_checked() {
     let mut store = MemoryStore::with_root(Projection::new("original"));
-    let actum = Actum::success(
+    let mut actum = Actum::success(
         ActId::root(),
         "input".into(),
         Artifact::Thought(Thought {
@@ -247,7 +290,7 @@ fn root_binding_and_session_positions_are_checked() {
         Metadata::default(),
         40,
     );
-    store.append(actum.clone()).unwrap();
+    append_fixture(&mut store, &mut actum);
     assert!(matches!(
         store.bind_root_projection(Projection::new("changed")),
         Err(StoreError::RootImmutable)
@@ -313,7 +356,22 @@ fn store_rejects_unknown_parse_and_serialize_versions() {
 }
 
 #[test]
-fn store_verifies_recorded_proposal_input_hash() {
+fn store_requires_and_verifies_every_live_input_identity() {
+    let missing = Actum::success(
+        ActId::root(),
+        "missing".into(),
+        Artifact::Thought(Thought {
+            text: "note".into(),
+        }),
+        None,
+        Metadata::default(),
+        49,
+    );
+    assert!(matches!(
+        MemoryStore::new().append(missing),
+        Err(StoreError::Metadata(detail)) if detail == "missing input identity"
+    ));
+
     let projection = Projection::default();
     let context = acta_boundary::render_trace_budgeted(
         &MemoryStore::new(),
@@ -326,10 +384,11 @@ fn store_verifies_recorded_proposal_input_hash() {
         producer: ProducerKind::Mock,
         ..Metadata::default()
     };
-    metadata.proposal_input = Some(ProposalInputProof {
-        context_digest: canonical_hash(&context),
-        sample_index: None,
-    });
+    metadata.input_identity = Some(InputIdentity::new(
+        InputKind::Proposal,
+        &context,
+        &None::<usize>,
+    ));
     let actum = Actum::success(
         ActId::root(),
         "forged-input-hash".into(),

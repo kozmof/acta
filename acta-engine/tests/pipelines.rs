@@ -322,12 +322,12 @@ async fn rank_and_synthesize_fan_out_are_executable() {
             acta_store::replay_checked(&session, &store, &aggregate_actum.parent).unwrap();
         assert_eq!(
             aggregate_actum.input_hash,
-            proposal_input_hash(
+            input_hash(
                 BlockType::Aggregate,
                 &input_projection,
                 &aggregate_actum.metadata,
-                &(&strategy, aggregate.siblings.iter().collect::<Vec<_>>()),
             )
+            .unwrap()
         );
     }
 }
@@ -451,23 +451,50 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
     });
     let mut session = Session::new("goal");
     let mut store = MemoryStore::with_root(session.root().clone());
+    let thought_context = render_trace_budgeted(
+        &store,
+        session.root(),
+        &ActId::root(),
+        BlockType::Thought,
+        0,
+    );
+    let thought_metadata = Metadata {
+        input_identity: Some(InputIdentity::new(
+            InputKind::Proposal,
+            &thought_context,
+            &"fixture-thought",
+        )),
+        ..Metadata::default()
+    };
+    let thought_hash = input_hash(BlockType::Thought, session.root(), &thought_metadata).unwrap();
     let thought = Actum::success(
         ActId::root(),
-        "t".into(),
+        thought_hash,
         Artifact::Thought(Thought { text: "t".into() }),
         None,
-        Metadata::default(),
+        thought_metadata,
         1,
     );
+    let claim_context =
+        render_trace_budgeted(&store, session.root(), &ActId::root(), BlockType::Claim, 0);
+    let claim_metadata = Metadata {
+        input_identity: Some(InputIdentity::new(
+            InputKind::Proposal,
+            &claim_context,
+            &"fixture-claim",
+        )),
+        ..Metadata::default()
+    };
+    let claim_hash = input_hash(BlockType::Claim, session.root(), &claim_metadata).unwrap();
     let claim = Actum::success(
         ActId::root(),
-        "c".into(),
+        claim_hash,
         Artifact::Claim(Claim {
             statement: "c".into(),
             refuted_by: "x".into(),
         }),
         None,
-        Metadata::default(),
+        claim_metadata,
         2,
     );
     store.append(thought.clone()).unwrap();
@@ -557,21 +584,9 @@ async fn producer_tool_calls_are_pinned_in_the_actum() {
     assert_eq!(actum.metadata.cost_micros, 37);
     assert_eq!(report.cost_micros, 37);
     assert_eq!(actum.metadata.tool_calls[0].pinned_result, "42");
-    let context = render_trace_budgeted(
-        &store,
-        session.root(),
-        &ActId::root(),
-        BlockType::Thought,
-        0,
-    );
     assert_eq!(
         actum.input_hash,
-        proposal_input_hash(
-            BlockType::Thought,
-            session.root(),
-            &actum.metadata,
-            &(None::<usize>, canonical_hash(&context)),
-        )
+        input_hash(BlockType::Thought, session.root(), &actum.metadata).unwrap()
     );
 }
 
@@ -629,12 +644,12 @@ fn human_injection_is_registered_in_the_session_trace() {
     assert_eq!(session.branches["main"], actum.id);
     assert_eq!(
         actum.input_hash,
-        proposal_input_hash(
+        input_hash(
             BlockType::Thought,
             &Projection::new("goal"),
             &actum.metadata,
-            &raw,
         )
+        .unwrap()
     );
 }
 

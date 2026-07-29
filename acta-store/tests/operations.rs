@@ -2,6 +2,74 @@ use acta_core::*;
 use acta_store::*;
 use std::collections::BTreeMap;
 
+fn append_fixture<S: ActaStore>(store: &mut S, actum: &mut Actum) {
+    let projection = if let Some(old) = &actum.supersedes {
+        parent_path(store, &actum.parent)
+            .unwrap()
+            .into_iter()
+            .filter(|ancestor| &ancestor.id != old)
+            .fold(store.root_projection().clone(), |projection, ancestor| {
+                apply_actum(&projection, ancestor)
+            })
+    } else {
+        project(store, store.root_projection(), &actum.parent).unwrap()
+    };
+    let mut context = acta_boundary::render_trace_budgeted(
+        store,
+        &projection,
+        &actum.parent,
+        actum.block_type(),
+        actum.metadata.token_budget.unwrap_or(0),
+    );
+    if let Some(Artifact::Aggregate(aggregate)) = &actum.artifact {
+        context
+            .material
+            .extend(aggregate.siblings.iter().filter_map(|id| {
+                store
+                    .get(id)
+                    .and_then(|sibling| sibling.artifact.as_ref())
+                    .map(|artifact| Exhibit {
+                        id: id.clone(),
+                        block: artifact.block(),
+                        content: serde_json::to_string(artifact).unwrap(),
+                        role: ExhibitRole::TargetCandidate,
+                    })
+            }));
+    }
+    let nonce = actum.input_hash.clone();
+    let mut metadata = actum.metadata.clone();
+    metadata.input_identity = Some(InputIdentity::new(InputKind::Proposal, &context, &nonce));
+    let input = input_hash(actum.block_type(), &projection, &metadata).unwrap();
+    *actum = match &actum.execution {
+        Execution::Success => Actum::success(
+            actum.parent.clone(),
+            input,
+            actum.artifact.clone().unwrap(),
+            actum.supersedes.clone(),
+            metadata,
+            actum.timestamp_ms,
+        ),
+        Execution::Failure {
+            rule,
+            field,
+            detail,
+            ..
+        } => Actum::failure(
+            actum.parent.clone(),
+            input,
+            actum.block_type(),
+            Reject {
+                rule: rule.clone(),
+                field: field.clone(),
+                detail: detail.clone(),
+            },
+            metadata,
+            actum.timestamp_ms,
+        ),
+    };
+    store.append(actum.clone()).unwrap();
+}
+
 fn claim(parent: ActId, statement: &str) -> Actum {
     Actum::success(
         parent,
@@ -23,20 +91,20 @@ fn jsonl_round_trip_refolds_identically() {
     let tip;
     {
         let mut store = JsonlStore::open(&path).unwrap();
-        let actum = claim(ActId::root(), "claim");
+        let mut actum = claim(ActId::root(), "claim");
+        append_fixture(&mut store, &mut actum);
         tip = actum.id.clone();
-        store.append(actum).unwrap();
     }
     let loaded = JsonlStore::open(&path).unwrap();
-    let p = project(&loaded, &Projection::new("goal"), &tip).unwrap();
+    let p = project(&loaded, loaded.root_projection(), &tip).unwrap();
     assert_eq!(p.active.claims.len(), 1);
 }
 
 #[test]
 fn snapshots_verify_against_trace() {
     let mut store = MemoryStore::new();
-    let tip = claim(ActId::root(), "claim");
-    store.append(tip.clone()).unwrap();
+    let mut tip = claim(ActId::root(), "claim");
+    append_fixture(&mut store, &mut tip);
     let root = Projection::new("goal");
     let snapshot = Snapshot::create(&store, &root, tip.id).unwrap();
     assert!(snapshot.verify(&store, &root).unwrap());
@@ -45,8 +113,8 @@ fn snapshots_verify_against_trace() {
 #[test]
 fn session_owns_serialized_snapshots() {
     let mut store = MemoryStore::new();
-    let tip = claim(ActId::root(), "claim");
-    store.append(tip.clone()).unwrap();
+    let mut tip = claim(ActId::root(), "claim");
+    append_fixture(&mut store, &mut tip);
     let mut session = Session::new("goal");
     session.record(&tip);
     let snapshot = Snapshot::create(&store, session.root(), tip.id.clone()).unwrap();
@@ -61,10 +129,10 @@ fn session_owns_serialized_snapshots() {
 #[test]
 fn structural_ablation_is_branch_local() {
     let mut store = MemoryStore::new();
-    let base = claim(ActId::root(), "base");
-    store.append(base.clone()).unwrap();
-    let left = claim(base.id.clone(), "left");
-    let right = Actum::success(
+    let mut base = claim(ActId::root(), "base");
+    append_fixture(&mut store, &mut base);
+    let mut left = claim(base.id.clone(), "left");
+    let mut right = Actum::success(
         base.id,
         "right".into(),
         Artifact::Hypothesis(Hypothesis {
@@ -75,8 +143,8 @@ fn structural_ablation_is_branch_local() {
         Metadata::default(),
         1,
     );
-    store.append(left.clone()).unwrap();
-    store.append(right.clone()).unwrap();
+    append_fixture(&mut store, &mut left);
+    append_fixture(&mut store, &mut right);
     let cone = structural_cone(&store, &store.ids(), &left.id);
     let root = Projection::new("goal");
     let before = project(&store, &root, &right.id).unwrap();
@@ -128,9 +196,9 @@ fn replay_refuses_apply_version_mismatch() {
 #[test]
 fn rebase_rejects_artifact_invalid_on_destination() {
     let mut store = MemoryStore::new();
-    let base = claim(ActId::root(), "base");
-    store.append(base.clone()).unwrap();
-    let source = Actum::success(
+    let mut base = claim(ActId::root(), "base");
+    append_fixture(&mut store, &mut base);
+    let mut source = Actum::success(
         base.id.clone(),
         "counter".into(),
         Artifact::CounterExample(CounterExample {
@@ -141,7 +209,7 @@ fn rebase_rejects_artifact_invalid_on_destination() {
         Metadata::default(),
         1,
     );
-    let destination = Actum::success(
+    let mut destination = Actum::success(
         base.id.clone(),
         "decision".into(),
         Artifact::Decision(Decision {
@@ -155,9 +223,9 @@ fn rebase_rejects_artifact_invalid_on_destination() {
         Metadata::default(),
         2,
     );
-    store.append(source.clone()).unwrap();
-    store.append(destination.clone()).unwrap();
-    let onto = project(&store, &Projection::new("goal"), &destination.id).unwrap();
+    append_fixture(&mut store, &mut source);
+    append_fixture(&mut store, &mut destination);
+    let onto = project(&store, store.root_projection(), &destination.id).unwrap();
     let error = rebase(&mut store, onto, &destination.id, &source.id, &base.id).unwrap_err();
     assert!(matches!(error, MergeError::Invalid { .. }));
 }
@@ -165,7 +233,7 @@ fn rebase_rejects_artifact_invalid_on_destination() {
 #[test]
 fn rebase_commits_rehashed_parent_chain() {
     let mut store = MemoryStore::new();
-    let first = Actum::success(
+    let mut first = Actum::success(
         ActId::root(),
         "first".into(),
         Artifact::Thought(Thought { text: "one".into() }),
@@ -173,8 +241,8 @@ fn rebase_commits_rehashed_parent_chain() {
         Metadata::default(),
         1,
     );
-    store.append(first.clone()).unwrap();
-    let second = Actum::success(
+    append_fixture(&mut store, &mut first);
+    let mut second = Actum::success(
         first.id.clone(),
         "second".into(),
         Artifact::Thought(Thought { text: "two".into() }),
@@ -182,8 +250,8 @@ fn rebase_commits_rehashed_parent_chain() {
         Metadata::default(),
         2,
     );
-    store.append(second.clone()).unwrap();
-    let destination = Actum::success(
+    append_fixture(&mut store, &mut second);
+    let mut destination = Actum::success(
         ActId::root(),
         "destination".into(),
         Artifact::Thought(Thought {
@@ -193,8 +261,8 @@ fn rebase_commits_rehashed_parent_chain() {
         Metadata::default(),
         3,
     );
-    store.append(destination.clone()).unwrap();
-    let onto = project(&store, &Projection::new("goal"), &destination.id).unwrap();
+    append_fixture(&mut store, &mut destination);
+    let onto = project(&store, store.root_projection(), &destination.id).unwrap();
     let result = rebase(
         &mut store,
         onto,
@@ -212,7 +280,7 @@ fn rebase_commits_rehashed_parent_chain() {
         verify_actum(actum).unwrap();
     }
     assert_eq!(
-        project(&store, &Projection::new("goal"), &result.acta[1].id).unwrap(),
+        project(&store, store.root_projection(), &result.acta[1].id).unwrap(),
         result.projection
     );
 }
@@ -221,10 +289,10 @@ fn rebase_commits_rehashed_parent_chain() {
 fn merge_conflicts_are_semantic_not_block_name_based() {
     let left = claim(ActId::root(), "left");
     let right = claim(ActId::root(), "right");
-    assert!(merge_conflicts(&Projection::new("goal"), &[left], &[right]).is_empty());
+    assert!(merge_conflicts(&Projection::default(), &[left], &[right]).is_empty());
 
     let target = claim(ActId::root(), "target");
-    let base = apply_actum(&Projection::new("goal"), &target);
+    let base = apply_actum(&Projection::default(), &target);
     let critique = Actum::success(
         target.id.clone(),
         "critique".into(),
@@ -260,7 +328,7 @@ fn merge_conflicts_are_semantic_not_block_name_based() {
 #[test]
 fn commuting_merge_commits_new_parented_acta() {
     let mut store = MemoryStore::new();
-    let left = Actum::success(
+    let mut left = Actum::success(
         ActId::root(),
         "left".into(),
         Artifact::Thought(Thought {
@@ -270,7 +338,7 @@ fn commuting_merge_commits_new_parented_acta() {
         Metadata::default(),
         1,
     );
-    let right = Actum::success(
+    let mut right = Actum::success(
         ActId::root(),
         "right".into(),
         Artifact::Thought(Thought {
@@ -280,11 +348,11 @@ fn commuting_merge_commits_new_parented_acta() {
         Metadata::default(),
         2,
     );
-    store.append(left.clone()).unwrap();
-    store.append(right.clone()).unwrap();
+    append_fixture(&mut store, &mut left);
+    append_fixture(&mut store, &mut right);
     let committed = merge_commuting_suffix(
         &mut store,
-        &Projection::new("goal"),
+        &Projection::default(),
         &left.id,
         &right.id,
         &ActId::root(),
@@ -293,7 +361,7 @@ fn commuting_merge_commits_new_parented_acta() {
     assert_eq!(committed.len(), 1);
     assert_eq!(committed[0].parent, left.id);
     assert_ne!(committed[0].id, right.id);
-    let merged = project(&store, &Projection::new("goal"), &committed[0].id).unwrap();
+    let merged = project(&store, store.root_projection(), &committed[0].id).unwrap();
     assert_eq!(merged.control.pipeline_position, 2);
     assert!(merged.active.claims.is_empty());
     assert_eq!(parent_path(&store, &committed[0].id).unwrap().len(), 2);
@@ -302,11 +370,11 @@ fn commuting_merge_commits_new_parented_acta() {
 #[test]
 fn commuting_merge_rejects_non_commuting_suffix() {
     let mut store = MemoryStore::new();
-    let source = claim(ActId::root(), "source");
-    store.append(source.clone()).unwrap();
+    let mut source = claim(ActId::root(), "source");
+    append_fixture(&mut store, &mut source);
     let error = merge_commuting_suffix(
         &mut store,
-        &Projection::new("goal"),
+        &Projection::default(),
         &ActId::root(),
         &source.id,
         &ActId::root(),
@@ -318,9 +386,9 @@ fn commuting_merge_rejects_non_commuting_suffix() {
 #[test]
 fn commuting_evidence_merges_with_its_pending_test_visible() {
     let mut store = MemoryStore::new();
-    let claim = claim(ActId::root(), "claim");
-    store.append(claim.clone()).unwrap();
-    let test = Actum::success(
+    let mut claim = claim(ActId::root(), "claim");
+    append_fixture(&mut store, &mut claim);
+    let mut test = Actum::success(
         claim.id.clone(),
         "test".into(),
         Artifact::Test(Test {
@@ -332,8 +400,8 @@ fn commuting_evidence_merges_with_its_pending_test_visible() {
         Metadata::default(),
         1,
     );
-    store.append(test.clone()).unwrap();
-    let source = Actum::success(
+    append_fixture(&mut store, &mut test);
+    let mut source = Actum::success(
         test.id.clone(),
         "evidence".into(),
         Artifact::Evidence(Evidence {
@@ -346,7 +414,7 @@ fn commuting_evidence_merges_with_its_pending_test_visible() {
         Metadata::default(),
         2,
     );
-    let destination = Actum::success(
+    let mut destination = Actum::success(
         test.id.clone(),
         "thought".into(),
         Artifact::Thought(Thought {
@@ -356,11 +424,11 @@ fn commuting_evidence_merges_with_its_pending_test_visible() {
         Metadata::default(),
         3,
     );
-    store.append(source.clone()).unwrap();
-    store.append(destination.clone()).unwrap();
+    append_fixture(&mut store, &mut source);
+    append_fixture(&mut store, &mut destination);
     let committed = merge_commuting_suffix(
         &mut store,
-        &Projection::new("goal"),
+        &Projection::default(),
         &destination.id,
         &source.id,
         &test.id,
@@ -368,7 +436,7 @@ fn commuting_evidence_merges_with_its_pending_test_visible() {
     .unwrap();
     assert_eq!(committed.len(), 1);
     assert_eq!(committed[0].parent, destination.id);
-    let projection = project(&store, &Projection::new("goal"), &committed[0].id).unwrap();
+    let projection = project(&store, store.root_projection(), &committed[0].id).unwrap();
     assert!(projection.passed_tests.contains(&test.id));
 }
 
@@ -391,9 +459,9 @@ fn serialized_envelope_exposes_and_verifies_block_tag() {
 #[test]
 fn evaluation_reports_trace_stage_reference_and_branch_metrics() {
     let mut store = MemoryStore::new();
-    let claim = claim(ActId::root(), "evaluated");
-    store.append(claim.clone()).unwrap();
-    let test = Actum::success(
+    let mut claim = claim(ActId::root(), "evaluated");
+    append_fixture(&mut store, &mut claim);
+    let mut test = Actum::success(
         claim.id.clone(),
         "test".into(),
         Artifact::Test(Test {
@@ -405,11 +473,13 @@ fn evaluation_reports_trace_stage_reference_and_branch_metrics() {
         Metadata::default(),
         1,
     );
-    store.append(test.clone()).unwrap();
-    let mut evidence_metadata = Metadata::default();
-    evidence_metadata.cost_micros = 7;
-    evidence_metadata.latency_ms = 11;
-    let evidence = Actum::success(
+    append_fixture(&mut store, &mut test);
+    let evidence_metadata = Metadata {
+        cost_micros: 7,
+        latency_ms: 11,
+        ..Metadata::default()
+    };
+    let mut evidence = Actum::success(
         test.id.clone(),
         "evidence".into(),
         Artifact::Evidence(Evidence {
@@ -422,8 +492,8 @@ fn evaluation_reports_trace_stage_reference_and_branch_metrics() {
         evidence_metadata,
         2,
     );
-    store.append(evidence.clone()).unwrap();
-    let failed = Actum::failure(
+    append_fixture(&mut store, &mut evidence);
+    let mut failed = Actum::failure(
         evidence.id.clone(),
         "failed".into(),
         BlockType::Decision,
@@ -435,7 +505,7 @@ fn evaluation_reports_trace_stage_reference_and_branch_metrics() {
         Metadata::default(),
         3,
     );
-    store.append(failed.clone()).unwrap();
+    append_fixture(&mut store, &mut failed);
 
     let ids = vec![
         claim.id.clone(),
@@ -461,7 +531,7 @@ fn evaluation_reports_trace_stage_reference_and_branch_metrics() {
 
     let branches = evaluate_branches(
         &store,
-        &Projection::new("goal"),
+        store.root_projection(),
         &BTreeMap::from([
             ("successful".into(), evidence.id),
             ("with_failure".into(), failed.id),
@@ -554,9 +624,9 @@ fn replay_rejects_noncanonical_root_projection() {
 #[test]
 fn decision_revision_replaces_prior_structural_effects() {
     let mut store = MemoryStore::with_root(Projection::new("goal"));
-    let claim = claim(ActId::root(), "claim");
-    store.append(claim.clone()).unwrap();
-    let old = Actum::success(
+    let mut claim = claim(ActId::root(), "claim");
+    append_fixture(&mut store, &mut claim);
+    let mut old = Actum::success(
         claim.id.clone(),
         "old-decision".into(),
         Artifact::Decision(Decision {
@@ -570,8 +640,8 @@ fn decision_revision_replaces_prior_structural_effects() {
         Metadata::default(),
         1,
     );
-    store.append(old.clone()).unwrap();
-    let replacement = Actum::success(
+    append_fixture(&mut store, &mut old);
+    let mut replacement = Actum::success(
         old.id.clone(),
         "new-decision".into(),
         Artifact::Decision(Decision {
@@ -585,9 +655,9 @@ fn decision_revision_replaces_prior_structural_effects() {
         Metadata::default(),
         2,
     );
-    store.append(replacement.clone()).unwrap();
+    append_fixture(&mut store, &mut replacement);
 
-    let projected = project(&store, &Projection::new("goal"), &replacement.id).unwrap();
+    let projected = project(&store, store.root_projection(), &replacement.id).unwrap();
     assert!(!projected.active.decisions.contains_key(&old.id));
     assert!(projected.active.decisions.contains_key(&replacement.id));
     assert!(projected.closed.resolved.contains(&claim.id));
@@ -595,7 +665,7 @@ fn decision_revision_replaces_prior_structural_effects() {
 }
 
 #[test]
-fn jsonl_historical_load_does_not_require_current_boundary_versions() {
+fn trusted_historical_load_is_explicit_and_normal_load_is_strict() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("historical.jsonl");
     let mut metadata = Metadata::default();
@@ -619,7 +689,11 @@ fn jsonl_historical_load_does_not_require_current_boundary_versions() {
     )
     .unwrap();
 
-    let loaded = JsonlStore::open(&path).unwrap();
-    let projected = project(&loaded, &Projection::new("goal"), &actum.id).unwrap();
+    assert!(matches!(
+        JsonlStore::open(&path),
+        Err(StoreError::RenderPolicy(_))
+    ));
+    let loaded = JsonlStore::open_trusted_historical(&path, Projection::default()).unwrap();
+    let projected = project(&loaded, loaded.root_projection(), &actum.id).unwrap();
     assert_eq!(projected.control.pipeline_position, 1);
 }

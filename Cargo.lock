@@ -45,6 +45,7 @@ dependencies = [
  "acta-core",
  "acta-store",
  "async-trait",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",

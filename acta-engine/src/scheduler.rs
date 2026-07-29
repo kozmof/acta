@@ -575,12 +575,13 @@ where
         sample_index: Option<usize>,
         context: &Context,
     ) -> String {
-        proposal_input_hash(
-            block,
-            projection,
-            &self.metadata(None, 0, 0, 0, vec![]),
-            &(sample_index, canonical_hash(context)),
-        )
+        let mut metadata = self.metadata(None, 0, 0, 0, vec![]);
+        metadata.input_identity = Some(InputIdentity::new(
+            InputKind::Proposal,
+            context,
+            &sample_index,
+        ));
+        acta_core::input_hash(block, projection, &metadata).expect("input identity")
     }
 
     fn metadata(
@@ -596,7 +597,7 @@ where
             model: Some(self.producer.producer_identity()),
             sampling: Some(self.producer.sampling_parameters()),
             token_budget: Some(self.producer.render_token_budget()),
-            proposal_input: None,
+            input_identity: None,
             stages: StageVersions {
                 render: RENDER_POLICY_VERSION.into(),
                 serialize: SERIALIZE_TEMPLATE_VERSION.into(),
@@ -612,16 +613,27 @@ where
         }
     }
 
+    fn with_input_identity<T: serde::Serialize>(
+        &self,
+        mut metadata: Metadata,
+        kind: InputKind,
+        context: &Context,
+        variation: &T,
+    ) -> Metadata {
+        metadata.input_identity = Some(InputIdentity::new(kind, context, variation));
+        metadata
+    }
+
     fn proposal_metadata(
         &self,
-        context: &Context,
-        sample_index: Option<usize>,
+        input: (&Context, Option<usize>),
         raw_rejected: Option<String>,
         retry_count: u64,
         cost_micros: u64,
         latency_ms: u64,
         tool_calls: Vec<ToolCall>,
     ) -> Metadata {
+        let (context, sample_index) = input;
         let mut metadata = self.metadata(
             raw_rejected,
             retry_count,
@@ -629,10 +641,11 @@ where
             latency_ms,
             tool_calls,
         );
-        metadata.proposal_input = Some(ProposalInputProof {
-            context_digest: canonical_hash(context),
-            sample_index,
-        });
+        metadata.input_identity = Some(InputIdentity::new(
+            InputKind::Proposal,
+            context,
+            &sample_index,
+        ));
         metadata
     }
 
@@ -711,8 +724,7 @@ where
                                 block,
                                 reject,
                                 self.proposal_metadata(
-                                    &context,
-                                    sample_index,
+                                    (&context, sample_index),
                                     None,
                                     attempts as u64,
                                     effect_cost,
@@ -748,8 +760,7 @@ where
                             block,
                             reject,
                             self.proposal_metadata(
-                                &context,
-                                sample_index,
+                                (&context, sample_index),
                                 None,
                                 attempts as u64,
                                 effect_cost,
@@ -773,8 +784,7 @@ where
                         block,
                         reject,
                         self.proposal_metadata(
-                            &context,
-                            sample_index,
+                            (&context, sample_index),
                             Some(proposal.raw),
                             attempts as u64,
                             call_cost,
@@ -807,8 +817,7 @@ where
                         artifact,
                         None,
                         self.proposal_metadata(
-                            &context,
-                            sample_index,
+                            (&context, sample_index),
                             None,
                             attempts as u64,
                             call_cost,
@@ -829,8 +838,7 @@ where
                         block,
                         reject.clone(),
                         self.proposal_metadata(
-                            &context,
-                            sample_index,
+                            (&context, sample_index),
                             Some(proposal.raw),
                             attempts as u64,
                             call_cost,
@@ -955,8 +963,7 @@ where
                         block,
                         reject,
                         self.proposal_metadata(
-                            &context,
-                            Some(sample_index),
+                            (&context, Some(sample_index)),
                             None,
                             0,
                             effect_cost,
@@ -981,8 +988,7 @@ where
                         block,
                         reject,
                         self.proposal_metadata(
-                            &context,
-                            Some(sample_index),
+                            (&context, Some(sample_index)),
                             None,
                             0,
                             0,
@@ -1006,8 +1012,7 @@ where
                     block,
                     reject,
                     self.proposal_metadata(
-                        &context,
-                        Some(sample_index),
+                        (&context, Some(sample_index)),
                         Some(proposal.raw),
                         0,
                         call_cost,
@@ -1037,8 +1042,7 @@ where
                         artifact.clone(),
                         None,
                         self.proposal_metadata(
-                            &context,
-                            Some(sample_index),
+                            (&context, Some(sample_index)),
                             None,
                             0,
                             call_cost,
@@ -1059,8 +1063,7 @@ where
                         block,
                         reject.clone(),
                         self.proposal_metadata(
-                            &context,
-                            Some(sample_index),
+                            (&context, Some(sample_index)),
                             Some(proposal.raw),
                             0,
                             call_cost,
@@ -1182,19 +1185,22 @@ where
                             let effect_cost = error.cost_micros();
                             let effect_tools = error.tool_calls();
                             self.charge(effect_cost);
-                            let metadata = self.metadata(
-                                None,
-                                attempt as u64,
-                                effect_cost,
-                                latency,
-                                effect_tools,
+                            let variation = (&expected_siblings, attempt);
+                            let metadata = self.with_input_identity(
+                                self.metadata(
+                                    None,
+                                    attempt as u64,
+                                    effect_cost,
+                                    latency,
+                                    effect_tools,
+                                ),
+                                InputKind::Aggregate,
+                                &synthesis_context,
+                                &variation,
                             );
-                            let input_hash = proposal_input_hash(
-                                BlockType::Aggregate,
-                                &projection,
-                                &metadata,
-                                &(&expected_siblings, attempt),
-                            );
+                            let input_hash =
+                                acta_core::input_hash(BlockType::Aggregate, &projection, &metadata)
+                                    .expect("input identity");
                             self.record_failure(
                                 parent.clone(),
                                 input_hash,
@@ -1213,19 +1219,22 @@ where
                     self.charge(proposal_cost);
                     let latency = started.elapsed().as_millis() as u64;
                     if let Some(reject) = self.post_call_budget_reject(budget) {
-                        let metadata = self.metadata(
-                            Some(proposal.raw),
-                            attempt as u64,
-                            proposal_cost,
-                            latency,
-                            proposal.tool_calls,
+                        let variation = (&expected_siblings, attempt);
+                        let metadata = self.with_input_identity(
+                            self.metadata(
+                                Some(proposal.raw),
+                                attempt as u64,
+                                proposal_cost,
+                                latency,
+                                proposal.tool_calls,
+                            ),
+                            InputKind::Aggregate,
+                            &synthesis_context,
+                            &variation,
                         );
-                        let input_hash = proposal_input_hash(
-                            BlockType::Aggregate,
-                            &projection,
-                            &metadata,
-                            &(&expected_siblings, attempt),
-                        );
+                        let input_hash =
+                            acta_core::input_hash(BlockType::Aggregate, &projection, &metadata)
+                                .expect("input identity");
                         self.record_failure(
                             parent.clone(),
                             input_hash,
@@ -1279,19 +1288,22 @@ where
                             break artifact;
                         }
                         Err(reject) => {
-                            let metadata = self.metadata(
-                                Some(proposal.raw),
-                                attempt as u64,
-                                proposal_cost,
-                                latency,
-                                proposal.tool_calls,
+                            let variation = (&expected_siblings, attempt);
+                            let metadata = self.with_input_identity(
+                                self.metadata(
+                                    Some(proposal.raw),
+                                    attempt as u64,
+                                    proposal_cost,
+                                    latency,
+                                    proposal.tool_calls,
+                                ),
+                                InputKind::Aggregate,
+                                &synthesis_context,
+                                &variation,
                             );
-                            let input_hash = proposal_input_hash(
-                                BlockType::Aggregate,
-                                &projection,
-                                &metadata,
-                                &(&expected_siblings, attempt),
-                            );
+                            let input_hash =
+                                acta_core::input_hash(BlockType::Aggregate, &projection, &metadata)
+                                    .expect("input identity");
                             self.record_failure(
                                 parent.clone(),
                                 input_hash,
@@ -1308,10 +1320,13 @@ where
                 }
             }
         };
-        let mut aggregate_context = context;
-        aggregate_context.move_.block = BlockType::Aggregate;
-        aggregate_context.move_.instruction = "Join sibling artifacts.".into();
-        aggregate_context.obligations = acta_boundary::obligations(BlockType::Aggregate);
+        let mut aggregate_context = render_trace_budgeted(
+            self.store,
+            &projection,
+            &parent,
+            BlockType::Aggregate,
+            self.producer.render_token_budget(),
+        );
         aggregate_context
             .material
             .extend(siblings.iter().map(|(id, artifact)| Exhibit {
@@ -1332,22 +1347,25 @@ where
             Artifact::Aggregate(value) if strategy == Strategy::Vote => Some(analyze_vote(value)),
             _ => None,
         };
-        let aggregate_metadata = Metadata {
-            producer: aggregate_producer,
-            ..self.metadata(
-                None,
-                0,
-                aggregate_cost,
-                aggregate_latency,
-                aggregate_tool_calls,
-            )
-        };
-        let input_hash = proposal_input_hash(
-            BlockType::Aggregate,
-            &projection,
-            &aggregate_metadata,
-            &(&strategy, siblings.iter().map(|x| &x.0).collect::<Vec<_>>()),
+        let variation = (&strategy, siblings.iter().map(|x| &x.0).collect::<Vec<_>>());
+        let aggregate_metadata = self.with_input_identity(
+            Metadata {
+                producer: aggregate_producer,
+                ..self.metadata(
+                    None,
+                    0,
+                    aggregate_cost,
+                    aggregate_latency,
+                    aggregate_tool_calls,
+                )
+            },
+            InputKind::Aggregate,
+            &aggregate_context,
+            &variation,
         );
+        let input_hash =
+            acta_core::input_hash(BlockType::Aggregate, &projection, &aggregate_metadata)
+                .expect("input identity");
         let aggregate_actum = Actum::success(
             parent,
             input_hash,
@@ -1450,19 +1468,22 @@ where
                         .propose_with_metadata(&encode(&context), None)
                         .await?;
                     self.charge(proposal.cost_micros);
-                    let metadata = self.metadata(
-                        None,
-                        attempt as u64,
-                        proposal.cost_micros,
-                        started.elapsed().as_millis() as u64,
-                        proposal.tool_calls.clone(),
+                    let variation = (&expected, attempt);
+                    let metadata = self.with_input_identity(
+                        self.metadata(
+                            None,
+                            attempt as u64,
+                            proposal.cost_micros,
+                            started.elapsed().as_millis() as u64,
+                            proposal.tool_calls.clone(),
+                        ),
+                        InputKind::Aggregate,
+                        &context,
+                        &variation,
                     );
-                    let input_hash = proposal_input_hash(
-                        BlockType::Aggregate,
-                        &projection,
-                        &metadata,
-                        &(&expected, attempt),
-                    );
+                    let input_hash =
+                        acta_core::input_hash(BlockType::Aggregate, &projection, &metadata)
+                            .expect("input identity");
                     let decoded = parse_raw(&proposal.raw)
                         .map_err(|error| Reject {
                             rule: "parse.json".into(),
@@ -1529,15 +1550,19 @@ where
             Artifact::Aggregate(value) if strategy == Strategy::Vote => Some(analyze_vote(value)),
             _ => None,
         };
-        let input_hash = proposal_input_hash(
-            BlockType::Aggregate,
-            &projection,
-            &aggregate_metadata,
-            &(
-                &strategy,
-                siblings.iter().map(|(id, _)| id).collect::<Vec<_>>(),
-            ),
+        let variation = (
+            &strategy,
+            siblings.iter().map(|(id, _)| id).collect::<Vec<_>>(),
         );
+        aggregate_metadata = self.with_input_identity(
+            aggregate_metadata,
+            InputKind::Aggregate,
+            &context,
+            &variation,
+        );
+        let input_hash =
+            acta_core::input_hash(BlockType::Aggregate, &projection, &aggregate_metadata)
+                .expect("input identity");
         let actum = Actum::success(
             parent,
             input_hash,
@@ -1960,17 +1985,26 @@ where
                 let projection = acta_store::replay_checked(self.session, self.store, &cursor)
                     .map_err(|error| super::EngineError::System(error.to_string()))?;
                 let artifact = original.remap_references(&remapped);
-                let metadata = Metadata {
-                    producer: ProducerKind::Engine,
-                    model: Some("acta-engine::visibility-ablation-replay".into()),
-                    ..Metadata::default()
-                };
-                let input_hash = proposal_input_hash(
-                    artifact.block(),
+                let context = acta_boundary::render_trace_budgeted(
+                    self.store,
                     &projection,
-                    &metadata,
-                    &("visibility-replay", &source.id),
+                    &cursor,
+                    artifact.block(),
+                    0,
                 );
+                let variation = ("visibility-replay", &source.id);
+                let metadata = self.with_input_identity(
+                    Metadata {
+                        producer: ProducerKind::Engine,
+                        model: Some("acta-engine::visibility-ablation-replay".into()),
+                        ..Metadata::default()
+                    },
+                    InputKind::VisibilityReplay,
+                    &context,
+                    &variation,
+                );
+                let input_hash = acta_core::input_hash(artifact.block(), &projection, &metadata)
+                    .expect("input identity");
                 let replayed = Actum::success(
                     cursor.clone(),
                     input_hash,

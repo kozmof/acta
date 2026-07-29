@@ -131,42 +131,23 @@ impl MemoryStore {
                 return Err(StoreError::MissingReference(reference.clone()));
             }
         }
-        if matches!(
-            actum.metadata.producer,
-            ProducerKind::Llm | ProducerKind::Mock
-        ) && actum.block_type() != BlockType::Aggregate
-            && actum.metadata.proposal_input.is_none()
-        {
-            return Err(StoreError::Metadata(
-                "model proposal is missing its input-hash proof".into(),
-            ));
+        if actum.metadata.input_identity.is_none() {
+            return Err(StoreError::Metadata("missing input identity".into()));
         }
         if actum.artifact.is_none() {
-            if let Some(proof) = &actum.metadata.proposal_input {
-                let projection = self
-                    .projection_for_candidate(actum)
-                    .map_err(|_| StoreError::MissingParent(actum.parent.clone()))?;
-                let context = acta_boundary::render_trace_versioned(
-                    self,
-                    &projection,
-                    &actum.parent,
-                    actum.block_type(),
-                    &actum.metadata.stages.render,
-                    token_budget,
-                )
-                .map_err(|error| StoreError::RenderPolicy(error.0))?;
-                let context_digest = canonical_hash(&context);
-                if context_digest != proof.context_digest
-                    || proposal_input_hash(
-                        actum.block_type(),
-                        &projection,
-                        &actum.metadata,
-                        &(proof.sample_index, &proof.context_digest),
-                    ) != actum.input_hash
-                {
-                    return Err(StoreError::InputHashMismatch);
-                }
-            }
+            let projection = self
+                .projection_for_candidate(actum)
+                .map_err(|_| StoreError::MissingParent(actum.parent.clone()))?;
+            let context = acta_boundary::render_trace_versioned(
+                self,
+                &projection,
+                &actum.parent,
+                actum.block_type(),
+                &actum.metadata.stages.render,
+                token_budget,
+            )
+            .map_err(|error| StoreError::RenderPolicy(error.0))?;
+            self.verify_input_identity(actum, &projection, &context)?;
         }
         if let Some(artifact) = &actum.artifact {
             let projection = self
@@ -181,19 +162,6 @@ impl MemoryStore {
                 token_budget,
             )
             .map_err(|error| StoreError::RenderPolicy(error.0))?;
-            if let Some(proof) = &actum.metadata.proposal_input {
-                let context_digest = canonical_hash(&context);
-                if context_digest != proof.context_digest
-                    || proposal_input_hash(
-                        artifact.block(),
-                        &projection,
-                        &actum.metadata,
-                        &(proof.sample_index, &proof.context_digest),
-                    ) != actum.input_hash
-                {
-                    return Err(StoreError::InputHashMismatch);
-                }
-            }
             if let Artifact::Aggregate(aggregate) = artifact {
                 context
                     .material
@@ -210,6 +178,7 @@ impl MemoryStore {
                             })
                     }));
             }
+            self.verify_input_identity(actum, &projection, &context)?;
             validate(
                 artifact,
                 artifact.block(),
@@ -220,6 +189,25 @@ impl MemoryStore {
             )?;
         }
         self.validate_supersedes(actum)
+    }
+    fn verify_input_identity(
+        &self,
+        actum: &Actum,
+        projection: &Projection,
+        context: &Context,
+    ) -> Result<(), StoreError> {
+        let identity = actum
+            .metadata
+            .input_identity
+            .as_ref()
+            .ok_or_else(|| StoreError::Metadata("missing input identity".into()))?;
+        if identity.context_digest != canonical_hash(context)
+            || input_hash(actum.block_type(), projection, &actum.metadata).as_ref()
+                != Some(&actum.input_hash)
+        {
+            return Err(StoreError::InputHashMismatch);
+        }
+        Ok(())
     }
     fn projection_for_candidate(&self, actum: &Actum) -> Result<Projection, FoldError> {
         let path = parent_path(self, &actum.parent)?;
@@ -355,13 +343,33 @@ impl JsonlStore {
         Self::open_with_root(path, Projection::default())
     }
     pub fn open_with_root(path: impl AsRef<Path>, root: Projection) -> Result<Self, StoreError> {
+        Self::open_mode(path, root, false)
+    }
+    /// Explicit compatibility/migration mode. Envelope and graph integrity are
+    /// checked, but historical boundary semantics are not re-run.
+    pub fn open_trusted_historical(
+        path: impl AsRef<Path>,
+        root: Projection,
+    ) -> Result<Self, StoreError> {
+        Self::open_mode(path, root, true)
+    }
+    fn open_mode(
+        path: impl AsRef<Path>,
+        root: Projection,
+        trusted_historical: bool,
+    ) -> Result<Self, StoreError> {
         let path = path.as_ref().to_owned();
         let mut memory = MemoryStore::with_root(root);
         if path.exists() {
             for line in BufReader::new(File::open(&path)?).lines() {
                 let line = line?;
                 if !line.trim().is_empty() {
-                    memory.append_historical(serde_json::from_str(&line)?)?;
+                    let actum = serde_json::from_str(&line)?;
+                    if trusted_historical {
+                        memory.append_historical(actum)?;
+                    } else {
+                        memory.append(actum)?;
+                    }
                 }
             }
         }

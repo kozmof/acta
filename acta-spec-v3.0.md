@@ -102,15 +102,15 @@ Each step returns a pair with two different destinies:
 
 ### The fold law
 
-The projection is not stored; it is **defined** as a fold over the trace:
+The projection is not stored; it is **defined** as a fold over the effective trace. At a position, normalize its parent path by omitting any ancestor named by a later actum's `supersedes`; the superseding actum itself remains in order. The original actum remains immutable and still projects normally at positions before the revision. Encountering a superseding actum therefore requires refolding the normalized prefix; local incremental `apply_actum` is valid only for non-superseding appends:
 
 ```text
-projection = fold(apply, s₀, trace)
+projection = fold(apply, s₀, effective(trace))
 ```
 
 where `apply : S × A → S` reproduces each artifact's effect (defined normatively per block in the Projection section — the schema of `S` is exactly what `apply` maintains). Consequences:
 
-* Any intermediate projection `sₖ` is addressable as `fold` of the trace prefix `[a₁ … aₖ]`.
+* Any intermediate projection `sₖ` is addressable as `fold` of `effective([a₁ … aₖ])`.
 * The trace is a sufficient statistic for the projection; the projection is a lossy compression of history. This is why Acta persists the trace and treats the projection as a disposable, reconstructible cache.
 * Because `apply` is the **sole projection constructor**, the fold law holds *by construction* for the engine — no code path can produce a projection except by applying artifacts. The CI check (Invariant 1) remains, but its job narrows: guarding persisted data against corruption and foreign writers, not policing the engine's own discipline. Divergence now means storage damage or an out-of-band writer, not a design leak.
 * The signature is also the escape from bounded context: `S` is finite (a model's context is limited, so a deterministic endofunction on it must eventually reach a fixed point or cycle), but the trace grows unboundedly outside it. Long-running reasoning is not "a big S" — it is a small `S` plus an unbounded, addressable trace, with any part of history re-materializable on demand.
@@ -206,11 +206,11 @@ Actum {
     references    // DERIVED: union of all ActIds in the artifact payload,
                   // denormalized for graph queries. Typed, role-carrying
                   // references live in the payload (see Artifact Schemas)
-    input_hash    // hash of (block, input projection, rendered-context digest, stage versions) — the memoization key
+    input_hash    // hash of (block, input projection, rendered-context digest, stage versions, typed variation digest) — the memoization key
     artifact      // the typed payload: one fiber of Σ b . A_b
                   // (absent when execution = failure)
     supersedes    // optional id of an actum this one revises
-    metadata      // producer identity (llm | human | tool); model + sampling
+    metadata      // producer identity (llm | human | tool); typed input-identity kind + variation digest; model + sampling
                   // parameters (llm stage); selection policy version + token
                   // budget (render stage); template version (serialize stage);
                   // parse/validate versions (decode stage); raw rejected string
@@ -466,7 +466,7 @@ Properties:
 * **Per position, by path fold.** For any position `v` in the DAG:
 
   ```text
-  project(v) = fold(apply, s₀, parent path from s₀ to v)
+  project(v) = fold(apply, s₀, effective(parent path from s₀ to v))
   ```
 
   Every position names a projection; there is no single global one. Since parent edges form a path, the fold is always over a totally ordered sequence.
@@ -492,7 +492,7 @@ Properties:
 | `Decision` | commit the choice; close the targets in `resolves` (claims or hypotheses); set routing in `control` |
 | `Aggregate` | delegate: `apply(s, result)` as if tagged with the inner `b`, then record the aggregation; its parent is the pre-fan-out node (see Fan-out) |
 | `Output` | record the deliverable; mark session-completable |
-| any with `supersedes` | swap old for new in the active sets; old moves to `closed.superseded` |
+| any with `supersedes` | effective-trace normalization omits the named ancestor before folding the replacement; old moves to `closed.superseded` |
 
 ### Layer 3 — Context (ephemeral)
 
@@ -614,7 +614,7 @@ Because every position addresses a projection (`project(v)`), branching requires
 Because `apply` is pure, the fold supports a counterfactual that costs nothing: refold a parent path **omitting** an actum.
 
 ```text
-project(v \ k) = fold(apply, s₀, parent path of v with k and its cascade removed)
+project(v \ k) = fold(apply, s₀, effective(parent path of v) with k and its cascade removed)
 ```
 
 Ablation answers "what did this move actually change?" — as opposed to counterfactual branching's "what would a different move have done?" — and it needs zero LLM calls in its pure form. (Precedent: Redux DevTools' "skip action," which re-reduces the action log without a chosen action.)
@@ -692,8 +692,8 @@ Blocks may invoke external tools. Tool results become artifacts (with provenance
 
 These are distinct operations, and the spec guarantees only the first:
 
-* **Replay** — recompute `project(v)` along parent paths for every position (equivalently, one fold per branch tip, sharing prefixes). Deterministic; requires no model or tool access; reconstructs every projection exactly. Correctness criterion: `fold ∘ apply = id` on projections.
-* **Version discipline** — the fold is deterministic *given `apply`*, and `apply` evolves with the spec (the coupled triple). Replay therefore requires the `apply` matching the session's `apply_version`, or an explicit trace migration (upcasting old artifacts to the new fibers). Refolding an old trace under new semantics without migration is undefined behavior, not replay.
+* **Replay** — recompute `project(v)` along normalized effective parent paths for every position (equivalently, one fold per branch tip, sharing prefixes). Deterministic; requires no model or tool access; reconstructs every projection exactly. Correctness criterion: `fold ∘ apply = id` on projections.
+* **Version discipline** — the fold is deterministic *given `apply`*, and `apply` evolves with the spec (the coupled triple). Replay therefore requires the `apply` matching the session's `apply_version`, or an explicit trace migration (upcasting old artifacts to the new fibers). Refolding an old trace under new semantics without migration is undefined behavior, not replay. A store may expose an explicitly trusted historical/migration mode for unsupported boundary versions; ordinary loading must re-run all supported semantic and integrity checks.
 * **Re-execution** — run the pipeline again: a fresh sample from the trace distribution. Nondeterministic. With pinned tool results it becomes a controlled experiment (see Tools); without them it is a new session.
 
 ---
@@ -721,14 +721,14 @@ Because the vocabulary is fixed, traces are comparable **across projects**: e.g.
 ## Execution Engine
 
 * **Long-running reasoning** = repeated bounded steps: load session → run next actum → store artifact → run tools → store observations → continue. No single model invocation is assumed to complete the reasoning.
-* **Memoization**: the cache sits on `propose_b` alone — `hash(b, input projection, rendered-context digest, stage versions) → A_b` — where stage versions cover render policy, serialize template, model + sampling parameters, and parse/validate versions, since the proposal distribution depends on all of them. `apply` is pure and cheap; it is never cached. Same block, same projection, same rendered context, and same stages reuses the stored artifact instead of re-invoking the model. Editing a mid-trace actum invalidates only its downstream suffix; the upstream prefix is cache-valid by construction (build-system semantics).
+* **Memoization**: the cache sits on `propose_b` alone — `hash(b, input projection, rendered-context digest, stage versions, typed variation digest) → A_b` — where stage versions cover render policy, serialize template, model + sampling parameters, and parse/validate versions, since the proposal distribution depends on all of them. `apply` is pure and cheap; it is never cached. Same block, same projection, same rendered context, and same stages reuses the stored artifact instead of re-invoking the model. Editing a mid-trace actum invalidates only its downstream suffix; the upstream prefix is cache-valid by construction (build-system semantics).
 * **Termination**: every session runs under a budget (actum count, cost, wall-clock) and/or a halting predicate; a fixed point (`apply` produces no projection change and no block proposes new work) is a natural stop condition.
 
 ---
 
 ## Invariants (normative)
 
-1. **Fold law**: at every position, the live projection equals `project(v)` — the path fold of the trace. Holds by construction inside the engine (`apply` is the sole projection constructor); verified in CI to guard persisted data against corruption and out-of-band writers.
+1. **Fold law**: at every position, the live projection equals `project(v)` — the fold of the normalized effective parent path. Holds by construction inside the engine (`apply` is the sole projection constructor); verified in CI to guard persisted data against corruption and out-of-band writers.
 2. **Artifacts-only mutation**: no projection change — machine or human — bypasses the actum log.
 3. **Immutability**: acta are never edited or deleted; revision uses `supersedes`, failure is recorded.
 4. **Self-containment**: every artifact carries what `apply` needs *and* what downstream `render` needs; replay never requires model or tool access.

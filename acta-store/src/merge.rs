@@ -1,7 +1,7 @@
 use crate::ActaStore;
 use acta_core::{
-    apply_actum, parent_path, proposal_input_hash, validate, ActId, Actum, BlockType, FoldError,
-    Metadata, ProducerKind, Projection, Reject,
+    apply_actum, input_hash, parent_path, validate, ActId, Actum, BlockType, FoldError,
+    InputIdentity, InputKind, Metadata, ProducerKind, Projection, Reject,
 };
 use std::collections::BTreeMap;
 
@@ -75,13 +75,14 @@ pub fn rebase<S: ActaStore>(
                 source: source_error,
             },
         )?;
+        let variation = ("rebase", &source.id);
         let metadata = Metadata {
             producer: ProducerKind::Engine,
             model: Some("acta-store::rebase".into()),
+            input_identity: Some(InputIdentity::new(InputKind::Rebase, &context, &variation)),
             ..Metadata::default()
         };
-        let input_hash =
-            proposal_input_hash(artifact.block(), &onto, &metadata, &("rebase", &source.id));
+        let input_hash = input_hash(artifact.block(), &onto, &metadata).expect("input identity");
         let actum = Actum::success(
             parent.clone(),
             input_hash,
@@ -173,9 +174,8 @@ pub fn merge_commuting_suffix<S: ActaStore>(
     let mut parent = onto_tip.clone();
     let mut committed = Vec::with_capacity(artifacts.len());
     for (source_id, artifact) in artifacts {
-        let mut context =
+        let context =
             acta_boundary::render_trace_budgeted(store, &projection, &parent, artifact.block(), 0);
-        context.move_.instruction = "commuting merge validation".into();
         validate(
             &artifact,
             artifact.block(),
@@ -188,17 +188,15 @@ pub fn merge_commuting_suffix<S: ActaStore>(
             actum: source_id.clone(),
             source,
         })?;
+        let variation = ("commuting-merge", &source_id);
         let metadata = Metadata {
             producer: ProducerKind::Engine,
             model: Some("acta-store::merge_commuting_suffix".into()),
+            input_identity: Some(InputIdentity::new(InputKind::Merge, &context, &variation)),
             ..Metadata::default()
         };
-        let input_hash = proposal_input_hash(
-            artifact.block(),
-            &projection,
-            &metadata,
-            &("commuting-merge", &source_id),
-        );
+        let input_hash =
+            input_hash(artifact.block(), &projection, &metadata).expect("input identity");
         let actum = Actum::success(parent, input_hash, artifact, None, metadata, 0);
         store.append(actum.clone())?;
         projection = apply_actum(&projection, &actum);
