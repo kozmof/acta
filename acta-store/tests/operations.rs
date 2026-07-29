@@ -506,3 +506,47 @@ fn replay_rejects_session_goal_root_mismatch() {
         Err(ReplayError::Integrity(_))
     ));
 }
+
+struct CorruptView(Actum);
+
+impl TraceView for CorruptView {
+    fn get(&self, id: &ActId) -> Option<&Actum> {
+        (id == &self.0.id).then_some(&self.0)
+    }
+}
+
+#[test]
+fn replay_rejects_corrupt_actum_envelopes() {
+    let mut actum = Actum::success(
+        ActId::root(),
+        "input".into(),
+        Artifact::Thought(Thought {
+            text: "valid".into(),
+        }),
+        None,
+        Metadata::default(),
+        100,
+    );
+    let mut session = Session::new("goal");
+    session.record(&actum);
+    session.branches.insert("main".into(), actum.id.clone());
+    actum.metadata.cost_micros = 1;
+    let tip = actum.id.clone();
+    assert!(matches!(
+        replay_checked(&session, &CorruptView(actum), &tip),
+        Err(ReplayError::Integrity(_))
+    ));
+}
+
+#[test]
+fn replay_rejects_noncanonical_root_projection() {
+    let store = MemoryStore::new();
+    let session = Session::new("goal");
+    let mut value = serde_json::to_value(session).unwrap();
+    value["root"]["control"]["pipeline_position"] = serde_json::json!(1);
+    let corrupted: Session = serde_json::from_value(value).unwrap();
+    assert!(matches!(
+        replay_checked(&corrupted, &store, &ActId::root()),
+        Err(ReplayError::Integrity(_))
+    ));
+}

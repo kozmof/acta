@@ -1,5 +1,7 @@
 use crate::{ActaStore, Session, StoreError};
-use acta_core::{apply_version, canonical_hash, project, ActId, FoldError, Projection, TraceView};
+use acta_core::{
+    apply_version, canonical_hash, project, verify_actum, ActId, FoldError, Projection, TraceView,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -49,9 +51,9 @@ pub enum ReplayError {
 }
 
 pub fn verify_session<V: TraceView>(session: &Session, view: &V) -> Result<(), ReplayError> {
-    if session.goal != session.root().goal() {
+    if session.root() != &Projection::new(&session.goal) {
         return Err(ReplayError::Integrity(
-            "session goal differs from root projection goal".into(),
+            "session root is not the canonical initial projection".into(),
         ));
     }
     for id in &session.acta {
@@ -60,6 +62,9 @@ pub fn verify_session<V: TraceView>(session: &Session, view: &V) -> Result<(), R
                 "session actum {id} is missing from the trace"
             )));
         };
+        verify_actum(actum).map_err(|error| {
+            ReplayError::Integrity(format!("invalid actum envelope {id}: {error}"))
+        })?;
         if actum.parent != ActId::root() && !session.acta.contains(&actum.parent) {
             return Err(ReplayError::Integrity(format!(
                 "session actum {id} has an external parent {}",
