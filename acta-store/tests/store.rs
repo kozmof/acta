@@ -269,4 +269,23 @@ fn store_rejects_unknown_parse_and_serialize_versions() {
             Err(StoreError::ParsePolicy(_)) | Err(StoreError::SerializePolicy(_))
         ));
     }
+
+    let mut metadata = Metadata::default();
+    metadata.stages.render = "unknown".into();
+    let failed = Actum::failure(
+        ActId::root(),
+        "failed-render".into(),
+        BlockType::Thought,
+        Reject {
+            rule: "parse.json".into(),
+            field: "$".into(),
+            detail: "bad".into(),
+        },
+        metadata,
+        42,
+    );
+    assert!(matches!(
+        MemoryStore::new().append(failed),
+        Err(StoreError::RenderPolicy(_))
+    ));
 }

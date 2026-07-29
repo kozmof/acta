@@ -136,7 +136,7 @@ fn appendix_a_structural_effects_are_exhaustive() {
             grounds: vec![decision_id],
         }),
     );
-    assert!(output.completable);
+    assert!(output.is_completable());
     assert_eq!(
         output.outputs.get(&output_id).map(String::as_str),
         Some("answer")

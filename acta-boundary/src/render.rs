@@ -96,7 +96,7 @@ pub fn render_active_budgeted(
         .collect::<Vec<_>>();
     let material = limit_material(material, token_budget);
     Context {
-        goal: projection.goal.clone(),
+        goal: projection.goal().to_owned(),
         move_: Move {
             block,
             instruction: instruction(block).into(),

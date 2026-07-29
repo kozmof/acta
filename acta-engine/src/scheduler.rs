@@ -484,7 +484,7 @@ where
 {
     pub fn new(store: &'a mut S, session: &'a mut Session, producer: Arc<P>, cache: &'a C) -> Self {
         store
-            .bind_root_projection(session.root.clone())
+            .bind_root_projection(session.root().clone())
             .expect("scheduler store root must match its non-empty session");
         Self {
             store,
@@ -1838,7 +1838,7 @@ where
         self.initialize_accounting();
         let invalidated = crate::visibility_cone(
             self.store,
-            &self.session.root,
+            self.session.root(),
             &self.session.acta.iter().cloned().collect::<Vec<_>>(),
             target,
         )
@@ -1873,15 +1873,33 @@ where
                         source.id
                     ))
                 })?;
-                if block == BlockType::Aggregate {
-                    return Err(super::EngineError::System(format!(
-                        "visibility ablation reached aggregate {}; re-run its fan-out explicitly",
-                        source.id
-                    )));
-                }
-                let proposed = self
-                    .propose_one(cursor.clone(), block, None, 0, max_retries, budget)
-                    .await?;
+                let proposed = if block == BlockType::Aggregate {
+                    let aggregate = match source.artifact.as_ref() {
+                        Some(Artifact::Aggregate(value)) => value,
+                        _ => {
+                            return Err(super::EngineError::System(format!(
+                                "aggregate {} has no payload",
+                                source.id
+                            )))
+                        }
+                    };
+                    let sibling_block = aggregate.result.block();
+                    self.fan_out(
+                        cursor.clone(),
+                        (
+                            sibling_block,
+                            aggregate.siblings.len(),
+                            aggregate.strategy.clone(),
+                        ),
+                        max_retries,
+                        budget,
+                    )
+                    .await?
+                    .0
+                } else {
+                    self.propose_one(cursor.clone(), block, None, 0, max_retries, budget)
+                        .await?
+                };
                 reproposed.push(proposed.id.clone());
                 proposed
             } else {

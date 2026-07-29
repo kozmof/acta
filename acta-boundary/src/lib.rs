@@ -38,7 +38,7 @@ pub fn render<F: Fn(BlockType) -> Vec<Exhibit>>(
     exhibits: F,
 ) -> Context {
     Context {
-        goal: p.goal.clone(),
+        goal: p.goal().to_owned(),
         move_: Move {
             block: b,
             instruction: instruction(b).into(),

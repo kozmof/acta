@@ -450,7 +450,7 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
         evidence_calls: AtomicUsize::new(0),
     });
     let mut session = Session::new("goal");
-    let mut store = MemoryStore::with_root(session.root.clone());
+    let mut store = MemoryStore::with_root(session.root().clone());
     let thought = Actum::success(
         ActId::root(),
         "t".into(),
@@ -557,13 +557,18 @@ async fn producer_tool_calls_are_pinned_in_the_actum() {
     assert_eq!(actum.metadata.cost_micros, 37);
     assert_eq!(report.cost_micros, 37);
     assert_eq!(actum.metadata.tool_calls[0].pinned_result, "42");
-    let context =
-        render_trace_budgeted(&store, &session.root, &ActId::root(), BlockType::Thought, 0);
+    let context = render_trace_budgeted(
+        &store,
+        session.root(),
+        &ActId::root(),
+        BlockType::Thought,
+        0,
+    );
     assert_eq!(
         actum.input_hash,
         proposal_input_hash(
             BlockType::Thought,
-            &session.root,
+            session.root(),
             &actum.metadata,
             &(None::<usize>, canonical_hash(&context)),
         )
@@ -765,6 +770,47 @@ async fn visibility_ablation_reproposes_seen_descendants_on_a_new_branch() {
     assert_eq!(store.get(&result.tip).unwrap().parent, ActId::root());
     assert_ne!(result.tip, original_claim);
     assert_eq!(session.branches["main"], original_tip);
+}
+
+#[tokio::test]
+async fn visibility_ablation_reruns_aggregate_families() {
+    let producer = Arc::new(ContextProducer {
+        calls: AtomicUsize::new(0),
+        evidence_outcome: Outcome::Pass,
+        evidence_calls: AtomicUsize::new(0),
+    });
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::FanOut {
+                block: BlockType::Thought,
+                samples: 2,
+                strategy: Strategy::Union,
+            },
+        ],
+        budget: budget(),
+        max_retries: 0,
+    };
+    Scheduler::new(&mut store, &mut session, producer.clone(), &cache)
+        .run("main", &pipeline)
+        .await
+        .unwrap();
+    let original_tip = session.branches["main"].clone();
+    let target = parent_path(&store, &original_tip).unwrap()[0].id.clone();
+    let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_visibility_ablation(&original_tip, &target, "without-family", &budget(), 0)
+        .await
+        .unwrap();
+    assert_eq!(result.reproposed.len(), 1);
+    assert!(matches!(
+        store
+            .get(&result.tip)
+            .and_then(|actum| actum.artifact.as_ref()),
+        Some(Artifact::Aggregate(_))
+    ));
 }
 
 #[tokio::test]

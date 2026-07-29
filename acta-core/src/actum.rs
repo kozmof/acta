@@ -133,7 +133,7 @@ pub struct Actum {
     pub id: ActId,
     /// Denormalized for envelope consumers; integrity verification guarantees
     /// this equals the successful artifact tag or failed execution tag.
-    pub block: BlockType,
+    pub(crate) block: BlockType,
     pub parent: ActId,
     pub references: BTreeSet<ActId>,
     pub input_hash: String,
@@ -208,5 +208,8 @@ impl Actum {
     }
     pub fn block(&self) -> Option<BlockType> {
         Some(self.block)
+    }
+    pub fn block_type(&self) -> BlockType {
+        self.block
     }
 }

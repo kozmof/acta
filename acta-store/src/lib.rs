@@ -91,6 +91,11 @@ impl MemoryStore {
                 )));
             }
         }
+        if actum.metadata.stages.render != RENDER_POLICY_VERSION {
+            return Err(StoreError::RenderPolicy(
+                actum.metadata.stages.render.clone(),
+            ));
+        }
         if actum.metadata.stages.validate != VALIDATE_VERSION {
             return Err(StoreError::ValidationPolicy(
                 actum.metadata.stages.validate.clone(),
@@ -172,10 +177,10 @@ impl MemoryStore {
                 actual: actum.parent.clone(),
             });
         }
-        if actum.block != old.block {
+        if actum.block_type() != old.block_type() {
             return Err(StoreError::SupersedesBlockMismatch {
-                expected: old.block,
-                actual: actum.block,
+                expected: old.block_type(),
+                actual: actum.block_type(),
             });
         }
         Ok(())
@@ -312,7 +317,7 @@ impl ActaStore for JsonlStore {
 pub struct Session {
     pub goal: String,
     pub apply_version: String,
-    pub root: Projection,
+    root: Projection,
     #[serde(default)]
     pub acta: BTreeSet<ActId>,
     pub branches: BTreeMap<String, ActId>,
@@ -332,6 +337,9 @@ impl Session {
             frontier: BTreeSet::from([ActId::root()]),
             snapshots: BTreeMap::new(),
         }
+    }
+    pub fn root(&self) -> &Projection {
+        &self.root
     }
     pub fn verify_version(&self) -> Result<(), String> {
         let v = apply_version();

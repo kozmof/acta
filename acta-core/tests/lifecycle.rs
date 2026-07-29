@@ -73,8 +73,15 @@ fn assumption_has_no_positive_discharge() {
 fn test_lifecycle_all_outcomes() {
     for outcome in [Outcome::Pass, Outcome::Fail, Outcome::Inconclusive] {
         let test = id("test");
-        let mut p = Projection::new("goal");
-        p.pending_tests.insert(test.clone(), id("claim"));
+        let mut p = apply(
+            &Projection::new("goal"),
+            &test,
+            &Artifact::Test(Test {
+                target: id("claim"),
+                procedure: "p".into(),
+                pass_condition: "c".into(),
+            }),
+        );
         p = apply(
             &p,
             &id("evidence"),
@@ -91,7 +98,7 @@ fn test_lifecycle_all_outcomes() {
             Outcome::Inconclusive => {
                 assert!(p.pending_tests.contains_key(&test));
                 assert!(p.inconclusive_tests.contains(&test));
-                assert_eq!(p.control.pipeline_position, 0);
+                assert_eq!(p.control.pipeline_position, 1);
             }
         }
     }
@@ -209,10 +216,17 @@ fn aggregate_preserves_inconclusive_pipeline_control() {
         siblings: vec![sibling.clone()],
         distribution: BTreeMap::from([(sibling, "0".into())]),
     });
-    let mut root = Projection::new("goal");
-    root.pending_tests.insert(test, id("claim"));
+    let root = apply(
+        &Projection::new("goal"),
+        &test,
+        &Artifact::Test(Test {
+            target: id("claim"),
+            procedure: "p".into(),
+            pass_condition: "c".into(),
+        }),
+    );
     let projected = apply(&root, &id("aggregate"), &aggregate);
-    assert_eq!(projected.control.pipeline_position, 0);
+    assert_eq!(projected.control.pipeline_position, 1);
 }
 
 #[test]
@@ -275,5 +289,5 @@ fn supersedes_replaces_test_and_output_indexes() {
         projected.outputs.get(&new_output.id).map(String::as_str),
         Some("new")
     );
-    assert!(projected.completable);
+    assert!(projected.is_completable());
 }

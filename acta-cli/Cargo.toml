@@ -7,6 +7,7 @@ license.workspace = true
 name = "acta"
 path = "src/main.rs"
 [dependencies]
+acta-boundary = { path = "../acta-boundary" }
 acta-core = { path = "../acta-core" }
 acta-store = { path = "../acta-store" }
 serde_json.workspace = true

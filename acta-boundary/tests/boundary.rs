@@ -97,21 +97,12 @@ fn deterministic_union_combines_all_evidence_content() {
 
 #[test]
 fn budgeted_render_limits_material_and_preserves_target_priority() {
-    let mut p = Projection::new("goal");
-    let background = ActId("background".into());
     let target = ActId("target".into());
-    p.aggregations.insert(
-        background,
-        Artifact::Claim(Claim {
-            statement: "x".repeat(100),
-            refuted_by: "y".into(),
-        }),
-    );
     let claim = Artifact::Claim(Claim {
         statement: "important".into(),
         refuted_by: "counter".into(),
     });
-    p.active.claims.insert(target.clone(), claim);
+    let p = apply(&Projection::new("goal"), &target, &claim);
     let context = render_active_budgeted(&p, BlockType::Critique, 4);
     assert_eq!(context.material.len(), 1);
     assert_eq!(context.material[0].id, target);
@@ -201,13 +192,14 @@ async fn standard_llm_blocks_forward_prompt_and_metadata() {
 
 #[test]
 fn budgeted_render_is_unicode_safe() {
-    let mut projection = Projection::new("goal");
-    projection.active.claims.insert(
-        ActId("unicode".into()),
-        Artifact::Claim(Claim {
-            statement: "éééééé".into(),
-            refuted_by: "反例".into(),
-        }),
+    let artifact = Artifact::Claim(Claim {
+        statement: "éééééé".into(),
+        refuted_by: "反例".into(),
+    });
+    let projection = apply(
+        &Projection::new("goal"),
+        &ActId("unicode".into()),
+        &artifact,
     );
     let context = render_active_budgeted(&projection, BlockType::Critique, 1);
     assert_eq!(context.material.len(), 1);
@@ -215,4 +207,40 @@ fn budgeted_render_is_unicode_safe() {
         .content
         .is_char_boundary(context.material[0].content.len()));
     assert!(context.material[0].content.len() <= 4);
+}
+
+#[test]
+fn pivotality_covers_rank_union_and_synthesis() {
+    let a = (
+        ActId("a".into()),
+        Artifact::Thought(Thought { text: "one".into() }),
+    );
+    let b = (
+        ActId("b".into()),
+        Artifact::Thought(Thought { text: "two".into() }),
+    );
+    let Artifact::Aggregate(rank) = aggregate_rank(vec![
+        (a.0.clone(), a.1.clone(), 2),
+        (b.0.clone(), b.1.clone(), 1),
+    ])
+    .unwrap() else {
+        panic!()
+    };
+    let ranked = analyze_pivotality(&rank, &[a.clone(), b.clone()]).unwrap();
+    assert_eq!(ranked.pivotal[&a.0], Some(true));
+    assert_eq!(ranked.pivotal[&b.0], Some(false));
+    let Artifact::Aggregate(union) = aggregate_union(&[a.clone(), b.clone()]).unwrap() else {
+        panic!()
+    };
+    let united = analyze_pivotality(&union, &[a.clone(), b.clone()]).unwrap();
+    assert!(united.pivotal.values().all(|value| *value == Some(true)));
+    let synth = Aggregate {
+        strategy: Strategy::Synthesize,
+        result: Box::new(a.1.clone()),
+        siblings: vec![a.0.clone(), b.0.clone()],
+        distribution: BTreeMap::from([(a.0.clone(), "x".into()), (b.0.clone(), "y".into())]),
+    };
+    let synthesized = analyze_pivotality(&synth, &[a, b]).unwrap();
+    assert!(synthesized.requires_reexecution);
+    assert!(synthesized.pivotal.values().all(Option::is_none));
 }

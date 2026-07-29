@@ -1,4 +1,4 @@
-use crate::{ProduceError, Propose};
+use crate::{aggregate_vote, ProduceError, Propose};
 use acta_core::{
     canonical_hash, validate, ActId, Aggregate, Artifact, BlockType, Context, Metadata,
     ProducerKind, Projection, Strategy, ValidationView,
@@ -126,6 +126,76 @@ fn union_pair(left: Artifact, right: &Artifact) -> Result<Artifact, ProduceError
         }
         _ => Err(incompatible()),
     }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PivotalityAnalysis {
+    pub pivotal: BTreeMap<ActId, Option<bool>>,
+    pub requires_reexecution: bool,
+}
+
+pub fn analyze_pivotality(
+    aggregate: &Aggregate,
+    siblings: &[(ActId, Artifact)],
+) -> Result<PivotalityAnalysis, ProduceError> {
+    let by_id = siblings.iter().cloned().collect::<BTreeMap<_, _>>();
+    if aggregate.siblings.iter().any(|id| !by_id.contains_key(id)) {
+        return Err(ProduceError::Other(
+            "missing sibling artifact for pivotality".into(),
+        ));
+    }
+    if aggregate.strategy == Strategy::Synthesize {
+        return Ok(PivotalityAnalysis {
+            pivotal: aggregate
+                .siblings
+                .iter()
+                .cloned()
+                .map(|id| (id, None))
+                .collect(),
+            requires_reexecution: true,
+        });
+    }
+    let mut pivotal = BTreeMap::new();
+    for removed in &aggregate.siblings {
+        let remaining = aggregate
+            .siblings
+            .iter()
+            .filter(|id| *id != removed)
+            .map(|id| (id.clone(), by_id[id].clone()))
+            .collect::<Vec<_>>();
+        if remaining.is_empty() {
+            pivotal.insert(removed.clone(), Some(true));
+            continue;
+        }
+        let recomputed = match aggregate.strategy {
+            Strategy::Vote => aggregate_vote(&remaining)?,
+            Strategy::Union => aggregate_union(&remaining)?,
+            Strategy::Rank => aggregate_rank(
+                remaining
+                    .into_iter()
+                    .map(|(id, artifact)| {
+                        let score = aggregate
+                            .distribution
+                            .get(&id)
+                            .and_then(|value| value.parse::<i64>().ok())
+                            .ok_or_else(|| {
+                                ProduceError::Other("invalid rank distribution".into())
+                            })?;
+                        Ok((id, artifact, score))
+                    })
+                    .collect::<Result<Vec<_>, ProduceError>>()?,
+            )?,
+            Strategy::Synthesize => unreachable!(),
+        };
+        pivotal.insert(
+            removed.clone(),
+            Some(recomputed.delegated() != aggregate.result.delegated()),
+        );
+    }
+    Ok(PivotalityAnalysis {
+        pivotal,
+        requires_reexecution: false,
+    })
 }
 
 pub struct DeterministicProducer {

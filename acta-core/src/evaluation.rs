@@ -209,7 +209,7 @@ pub fn evaluate_branches<V: TraceView>(
                     tip: tip.clone(),
                     trace: evaluate_trace(view, &ids),
                     outputs: projection.outputs.len(),
-                    completable: projection.completable,
+                    completable: projection.is_completable(),
                 },
             ))
         })

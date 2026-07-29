@@ -1,6 +1,22 @@
 use crate::{ActId, Artifact, Route};
 use im::{OrdMap, OrdSet};
 use serde::{Deserialize, Serialize};
+use std::ops::Deref;
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ReadOnly<T>(T);
+impl<T> ReadOnly<T> {
+    pub(crate) fn get_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+impl<T> Deref for ReadOnly<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Active {
@@ -26,16 +42,16 @@ pub struct Control {
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Projection {
-    pub goal: String,
-    pub active: Active,
-    pub closed: Closed,
-    pub pending_tests: OrdMap<ActId, ActId>,
-    pub passed_tests: OrdSet<ActId>,
-    pub inconclusive_tests: OrdSet<ActId>,
-    pub aggregations: OrdMap<ActId, Artifact>,
-    pub outputs: OrdMap<ActId, String>,
-    pub completable: bool,
-    pub control: Control,
+    pub(crate) goal: String,
+    pub active: ReadOnly<Active>,
+    pub closed: ReadOnly<Closed>,
+    pub pending_tests: ReadOnly<OrdMap<ActId, ActId>>,
+    pub passed_tests: ReadOnly<OrdSet<ActId>>,
+    pub inconclusive_tests: ReadOnly<OrdSet<ActId>>,
+    pub aggregations: ReadOnly<OrdMap<ActId, Artifact>>,
+    pub outputs: ReadOnly<OrdMap<ActId, String>>,
+    pub(crate) completable: bool,
+    pub control: ReadOnly<Control>,
 }
 impl Projection {
     pub fn new(goal: impl Into<String>) -> Self {
@@ -49,5 +65,11 @@ impl Projection {
             || self.active.assumptions.contains_key(id)
             || self.active.hypotheses.contains_key(id)
             || self.pending_tests.contains_key(id)
+    }
+    pub fn goal(&self) -> &str {
+        &self.goal
+    }
+    pub fn is_completable(&self) -> bool {
+        self.completable
     }
 }

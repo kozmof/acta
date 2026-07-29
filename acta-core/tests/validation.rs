@@ -44,10 +44,10 @@ fn closure_precedes_integrity_even_for_colliding_id() {
         blocks: BTreeMap::from([(target.clone(), BlockType::Claim)]),
         ..View::default()
     };
-    let mut projection = Projection::new("goal");
-    projection.active.claims.insert(
-        target.clone(),
-        Artifact::Claim(Claim {
+    let projection = apply(
+        &Projection::new("goal"),
+        &target,
+        &Artifact::Claim(Claim {
             statement: "s".into(),
             refuted_by: "r".into(),
         }),
@@ -76,10 +76,10 @@ fn rejects_wrong_target_type_and_empty_content() {
         blocks: BTreeMap::from([(target.clone(), BlockType::Assumption)]),
         ..View::default()
     };
-    let mut projection = Projection::new("goal");
-    projection.active.assumptions.insert(
-        target.clone(),
-        Artifact::Assumption(Assumption {
+    let projection = apply(
+        &Projection::new("goal"),
+        &target,
+        &Artifact::Assumption(Assumption {
             premise: "p".into(),
             scope: "s".into(),
         }),

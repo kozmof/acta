@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let cone = structural_cone(&s, &s.ids(), &target);
             println!(
                 "{}",
-                serde_json::to_string_pretty(&project_ablated(&s, &session.root, &tip, &cone)?)?
+                serde_json::to_string_pretty(&project_ablated(&s, session.root(), &tip, &cone)?)?
             )
         }
         "pivotality" => {
@@ -53,7 +53,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(Artifact::Aggregate(v)) = &x.artifact else {
                 return Err("not aggregate".into());
             };
-            println!("{}", serde_json::to_string_pretty(&vote_pivotality(v))?)
+            let siblings = v
+                .siblings
+                .iter()
+                .map(|id| {
+                    let artifact = s
+                        .get(id)
+                        .and_then(|actum| actum.artifact.clone())
+                        .ok_or("missing sibling artifact")?;
+                    Ok::<_, Box<dyn std::error::Error>>((id.clone(), artifact))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let analysis = acta_boundary::analyze_pivotality(v, &siblings)?;
+            println!("{}", serde_json::to_string_pretty(&analysis.pivotal)?)
         }
         _ => usage(),
     }

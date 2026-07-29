@@ -49,12 +49,12 @@ fn session_owns_serialized_snapshots() {
     store.append(tip.clone()).unwrap();
     let mut session = Session::new("goal");
     session.record(&tip);
-    let snapshot = Snapshot::create(&store, &session.root, tip.id.clone()).unwrap();
+    let snapshot = Snapshot::create(&store, session.root(), tip.id.clone()).unwrap();
     session.snapshots.insert(tip.id.clone(), snapshot);
     let json = serde_json::to_string(&session).unwrap();
     let decoded: Session = serde_json::from_str(&json).unwrap();
     assert!(decoded.snapshots[&tip.id]
-        .verify(&store, &decoded.root)
+        .verify(&store, decoded.root())
         .unwrap());
 }
 
@@ -378,8 +378,9 @@ fn serialized_envelope_exposes_and_verifies_block_tag() {
     let json = serde_json::to_value(&valid).unwrap();
     assert_eq!(json["block"], "claim");
 
-    let mut corrupted = valid;
-    corrupted.block = BlockType::Thought;
+    let mut value = serde_json::to_value(valid).unwrap();
+    value["block"] = serde_json::json!("thought");
+    let corrupted: Actum = serde_json::from_value(value).unwrap();
     let error = MemoryStore::new().append(corrupted).unwrap_err();
     assert!(matches!(
         error,

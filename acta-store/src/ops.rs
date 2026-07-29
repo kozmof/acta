@@ -58,7 +58,7 @@ pub fn replay_checked<V: TraceView>(
             runtime,
         });
     }
-    Ok(project(view, &session.root, tip)?)
+    Ok(project(view, session.root(), tip)?)
 }
 
 pub fn verify_all_heads<S: ActaStore>(
@@ -96,7 +96,7 @@ pub fn append_to_branch<S: ActaStore>(
     branch: &str,
     actum: acta_core::Actum,
 ) -> Result<(), StoreError> {
-    store.bind_root_projection(session.root.clone())?;
+    store.bind_root_projection(session.root().clone())?;
     store.append(actum.clone())?;
     session.record(&actum);
     advance_branch(session, branch, &actum);
