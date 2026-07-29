@@ -198,3 +198,21 @@ async fn standard_llm_blocks_forward_prompt_and_metadata() {
     assert_eq!(blocks.producer_identity(), "fixture-llm");
     assert_eq!(blocks.render_token_budget(), 2048);
 }
+
+#[test]
+fn budgeted_render_is_unicode_safe() {
+    let mut projection = Projection::new("goal");
+    projection.active.claims.insert(
+        ActId("unicode".into()),
+        Artifact::Claim(Claim {
+            statement: "éééééé".into(),
+            refuted_by: "反例".into(),
+        }),
+    );
+    let context = render_active_budgeted(&projection, BlockType::Critique, 1);
+    assert_eq!(context.material.len(), 1);
+    assert!(context.material[0]
+        .content
+        .is_char_boundary(context.material[0].content.len()));
+    assert!(context.material[0].content.len() <= 4);
+}

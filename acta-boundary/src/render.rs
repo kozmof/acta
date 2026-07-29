@@ -114,6 +114,9 @@ fn limit_material(mut material: Vec<Exhibit>, token_budget: u64) -> Vec<Exhibit>
         ExhibitRole::TargetCandidate => 0,
         ExhibitRole::Background => 1,
     });
+    // This policy uses an explicitly approximate four UTF-8-byte token
+    // estimate. Always cut at a character boundary so arbitrary model text
+    // cannot panic the pure renderer.
     let mut remaining = token_budget.saturating_mul(4) as usize;
     let mut selected = Vec::new();
     for mut item in material {
@@ -121,7 +124,14 @@ fn limit_material(mut material: Vec<Exhibit>, token_budget: u64) -> Vec<Exhibit>
             break;
         }
         if item.content.len() > remaining {
-            item.content.truncate(remaining);
+            let boundary = item
+                .content
+                .char_indices()
+                .map(|(index, _)| index)
+                .take_while(|index| *index <= remaining)
+                .last()
+                .unwrap_or(0);
+            item.content.truncate(boundary);
         }
         remaining = remaining.saturating_sub(item.content.len());
         selected.push(item);

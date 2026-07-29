@@ -198,3 +198,62 @@ fn store_rejects_incomplete_stage_metadata() {
         Err(StoreError::Metadata(_))
     ));
 }
+
+#[test]
+fn root_binding_and_session_positions_are_checked() {
+    let mut store = MemoryStore::with_root(Projection::new("original"));
+    let actum = Actum::success(
+        ActId::root(),
+        "input".into(),
+        Artifact::Thought(Thought {
+            text: "note".into(),
+        }),
+        None,
+        Metadata::default(),
+        40,
+    );
+    store.append(actum.clone()).unwrap();
+    assert!(matches!(
+        store.bind_root_projection(Projection::new("changed")),
+        Err(StoreError::RootImmutable)
+    ));
+
+    let mut session = Session::new("goal");
+    assert!(matches!(
+        session.branch("bad", ActId("missing".into())),
+        Err(StoreError::UnknownPosition(_))
+    ));
+    session.record(&actum);
+    session.branch("valid", actum.id.clone()).unwrap();
+    assert!(matches!(
+        move_branch_cursor(&mut session, "valid", &actum.id, ActId("missing".into())),
+        Err(StoreError::UnknownPosition(_))
+    ));
+}
+
+#[test]
+fn store_rejects_unknown_parse_and_serialize_versions() {
+    for stage in ["parse", "serialize"] {
+        let mut metadata = Metadata::default();
+        if stage == "parse" {
+            metadata.stages.parse = "unknown".into();
+        } else {
+            metadata.stages.serialize = "unknown".into();
+        }
+        let actum = Actum::success(
+            ActId::root(),
+            stage.into(),
+            Artifact::Thought(Thought {
+                text: "note".into(),
+            }),
+            None,
+            metadata,
+            41,
+        );
+        let result = MemoryStore::new().append(actum);
+        assert!(matches!(
+            result,
+            Err(StoreError::ParsePolicy(_)) | Err(StoreError::SerializePolicy(_))
+        ));
+    }
+}

@@ -98,7 +98,7 @@ pub fn append_to_branch<S: ActaStore>(
     branch: &str,
     actum: acta_core::Actum,
 ) -> Result<(), StoreError> {
-    store.set_root_projection(session.root.clone());
+    store.bind_root_projection(session.root.clone())?;
     store.append(actum.clone())?;
     session.record(&actum);
     advance_branch(session, branch, &actum);
@@ -106,8 +106,17 @@ pub fn append_to_branch<S: ActaStore>(
 }
 
 /// Move a branch cursor without losing the abandoned suffix from the trace.
-pub fn move_branch_cursor(session: &mut Session, branch: &str, from: &ActId, to: ActId) {
+pub fn move_branch_cursor(
+    session: &mut Session,
+    branch: &str,
+    from: &ActId,
+    to: ActId,
+) -> Result<(), StoreError> {
+    if to != ActId::root() && !session.acta.contains(&to) {
+        return Err(StoreError::UnknownPosition(to));
+    }
     session.branches.insert(branch.to_owned(), to.clone());
     session.frontier.remove(from);
     session.frontier.insert(to);
+    Ok(())
 }

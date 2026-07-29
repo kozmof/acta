@@ -31,12 +31,20 @@ pub enum StoreError {
     RenderPolicy(String),
     #[error("unsupported recorded validation policy: {0}")]
     ValidationPolicy(String),
+    #[error("unsupported recorded serialization policy: {0}")]
+    SerializePolicy(String),
+    #[error("unsupported recorded parse policy: {0}")]
+    ParsePolicy(String),
     #[error("reference does not exist: {0}")]
     MissingReference(ActId),
     #[error("superseded actum does not exist: {0}")]
     MissingSupersedes(ActId),
     #[error("revision parent must equal the superseded actum parent: expected={expected}, actual={actual}")]
     SupersedesParentMismatch { expected: ActId, actual: ActId },
+    #[error("store root cannot change after acta have been appended")]
+    RootImmutable,
+    #[error("unknown session position: {0}")]
+    UnknownPosition(ActId),
 }
 pub trait ActaStore: TraceView + ValidationView {
     fn append(&mut self, actum: Actum) -> Result<(), StoreError>;
@@ -44,7 +52,7 @@ pub trait ActaStore: TraceView + ValidationView {
     fn children(&self, parent: &ActId) -> Vec<ActId>;
     fn heads(&self) -> Vec<ActId>;
     fn root_projection(&self) -> &Projection;
-    fn set_root_projection(&mut self, root: Projection);
+    fn bind_root_projection(&mut self, root: Projection) -> Result<(), StoreError>;
 }
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
@@ -82,6 +90,14 @@ impl MemoryStore {
             return Err(StoreError::ValidationPolicy(
                 actum.metadata.stages.validate.clone(),
             ));
+        }
+        if actum.metadata.stages.serialize != SERIALIZE_TEMPLATE_VERSION {
+            return Err(StoreError::SerializePolicy(
+                actum.metadata.stages.serialize.clone(),
+            ));
+        }
+        if actum.metadata.stages.parse != PARSE_VERSION {
+            return Err(StoreError::ParsePolicy(actum.metadata.stages.parse.clone()));
         }
         let token_budget = actum
             .metadata
@@ -201,8 +217,12 @@ impl ActaStore for MemoryStore {
     fn root_projection(&self) -> &Projection {
         &self.root
     }
-    fn set_root_projection(&mut self, root: Projection) {
+    fn bind_root_projection(&mut self, root: Projection) -> Result<(), StoreError> {
+        if !self.acta.is_empty() && self.root != root {
+            return Err(StoreError::RootImmutable);
+        }
         self.root = root;
+        Ok(())
     }
 }
 pub struct JsonlStore {
@@ -273,8 +293,8 @@ impl ActaStore for JsonlStore {
     fn root_projection(&self) -> &Projection {
         self.memory.root_projection()
     }
-    fn set_root_projection(&mut self, root: Projection) {
-        self.memory.set_root_projection(root);
+    fn bind_root_projection(&mut self, root: Projection) -> Result<(), StoreError> {
+        self.memory.bind_root_projection(root)
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -310,8 +330,12 @@ impl Session {
             ))
         }
     }
-    pub fn branch(&mut self, name: impl Into<String>, at: ActId) {
+    pub fn branch(&mut self, name: impl Into<String>, at: ActId) -> Result<(), StoreError> {
+        if at != ActId::root() && !self.acta.contains(&at) {
+            return Err(StoreError::UnknownPosition(at));
+        }
         self.branches.insert(name.into(), at);
+        Ok(())
     }
     pub fn record(&mut self, actum: &Actum) {
         self.acta.insert(actum.id.clone());

@@ -449,7 +449,8 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
         evidence_outcome: Outcome::Pass,
         evidence_calls: AtomicUsize::new(0),
     });
-    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let mut store = MemoryStore::with_root(session.root.clone());
     let thought = Actum::success(
         ActId::root(),
         "t".into(),
@@ -471,7 +472,8 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
     );
     store.append(thought.clone()).unwrap();
     store.append(claim.clone()).unwrap();
-    let mut session = Session::new("goal");
+    session.record(&thought);
+    session.record(&claim);
     session.frontier = [thought.id.clone(), claim.id.clone()].into_iter().collect();
     let cache = InMemoryProposeCache::default();
     let pipeline = ExecutablePipeline {
@@ -733,4 +735,31 @@ async fn visibility_ablation_reproposes_seen_descendants_on_a_new_branch() {
     assert_eq!(store.get(&result.tip).unwrap().parent, ActId::root());
     assert_ne!(result.tip, original_claim);
     assert_eq!(session.branches["main"], original_tip);
+}
+
+#[tokio::test]
+async fn whole_subpipeline_can_be_replicated_and_joined() {
+    let nodes = vec![PipelineNode::FanOutPipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::Block(BlockType::Decision),
+        ],
+        samples: 3,
+        strategy: Strategy::Vote,
+    }];
+    let (report, _, store) = run(nodes, Outcome::Pass).await;
+    assert_eq!(report.successful_acta, 7);
+    let aggregate = store
+        .acta()
+        .find_map(|actum| match actum.artifact.as_ref() {
+            Some(Artifact::Aggregate(value)) => Some(value),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(aggregate.siblings.len(), 3);
+    assert!(aggregate.siblings.iter().all(|id| {
+        store
+            .composed_step_of(id)
+            .is_some_and(|step| step.position + 1 == step.length)
+    }));
 }

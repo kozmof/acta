@@ -25,6 +25,11 @@ pub enum PipelineNode {
         samples: usize,
         strategy: Strategy,
     },
+    FanOutPipeline {
+        nodes: Vec<PipelineNode>,
+        samples: usize,
+        strategy: Strategy,
+    },
     SubPipeline(Vec<PipelineNode>),
 }
 
@@ -168,6 +173,19 @@ impl ExecutablePipeline {
         out
     }
 
+    fn terminal_block(&self) -> Option<BlockType> {
+        self.flattened_nodes().last().and_then(|node| match node {
+            PipelineNode::Block(block) | PipelineNode::FanOut { block, .. } => Some(*block),
+            PipelineNode::FanOutPipeline { nodes, .. } => ExecutablePipeline {
+                nodes: nodes.clone(),
+                budget: self.budget.clone(),
+                max_retries: self.max_retries,
+            }
+            .terminal_block(),
+            PipelineNode::SubPipeline(_) => None,
+        })
+    }
+
     pub fn validate(&self) -> Result<(), super::EngineError> {
         let nodes = self.flattened_nodes();
         if nodes.is_empty() {
@@ -183,18 +201,36 @@ impl ExecutablePipeline {
                     }
                     *block
                 }
+                PipelineNode::FanOutPipeline { nodes, samples, .. } => {
+                    if *samples == 0 {
+                        return Err(super::EngineError::EmptyFanOut);
+                    }
+                    let nested = ExecutablePipeline {
+                        nodes: nodes.clone(),
+                        budget: self.budget.clone(),
+                        max_retries: self.max_retries,
+                    };
+                    nested.validate()?;
+                    nested
+                        .terminal_block()
+                        .ok_or(super::EngineError::IllTyped(BlockType::Aggregate))?
+                }
                 PipelineNode::SubPipeline(_) => unreachable!("sub-pipelines are flattened"),
             };
-            let legal = match block {
-                BlockType::Thought | BlockType::Assumption => true,
-                BlockType::Hypothesis => p.thought,
-                BlockType::Claim => p.thought || p.evidence,
-                BlockType::Critique => p.claim || p.hypothesis || p.assumption,
-                BlockType::CounterExample | BlockType::Test => p.claim || p.hypothesis,
-                BlockType::Evidence => p.pending_test,
-                BlockType::Decision => p.thought || p.claim || p.evidence || p.critique,
-                BlockType::Aggregate => false,
-                BlockType::Output => p.decision,
+            let legal = if matches!(node, PipelineNode::FanOutPipeline { .. }) {
+                true
+            } else {
+                match block {
+                    BlockType::Thought | BlockType::Assumption => true,
+                    BlockType::Hypothesis => p.thought,
+                    BlockType::Claim => p.thought || p.evidence,
+                    BlockType::Critique => p.claim || p.hypothesis || p.assumption,
+                    BlockType::CounterExample | BlockType::Test => p.claim || p.hypothesis,
+                    BlockType::Evidence => p.pending_test,
+                    BlockType::Decision => p.thought || p.claim || p.evidence || p.critique,
+                    BlockType::Aggregate => false,
+                    BlockType::Output => p.decision,
+                }
             };
             if !legal {
                 return Err(super::EngineError::IllTyped(block));
@@ -209,6 +245,27 @@ impl ExecutablePipeline {
                     }
                     Strategy::Union if !block.commutes() => {
                         return Err(super::EngineError::IllTyped(*block));
+                    }
+                    _ => {}
+                }
+            }
+            if let PipelineNode::FanOutPipeline {
+                strategy, nodes, ..
+            } = node
+            {
+                let terminal = ExecutablePipeline {
+                    nodes: nodes.clone(),
+                    budget: self.budget.clone(),
+                    max_retries: self.max_retries,
+                }
+                .terminal_block()
+                .ok_or(super::EngineError::IllTyped(BlockType::Aggregate))?;
+                match strategy {
+                    Strategy::Vote if terminal != BlockType::Decision => {
+                        return Err(super::EngineError::IllTyped(terminal));
+                    }
+                    Strategy::Union if !terminal.commutes() => {
+                        return Err(super::EngineError::IllTyped(terminal));
                     }
                     _ => {}
                 }
@@ -353,7 +410,9 @@ where
     C: ProposeCache,
 {
     pub fn new(store: &'a mut S, session: &'a mut Session, producer: Arc<P>, cache: &'a C) -> Self {
-        store.set_root_projection(session.root.clone());
+        store
+            .bind_root_projection(session.root.clone())
+            .expect("scheduler store root must match its non-empty session");
         Self {
             store,
             session,
@@ -1140,6 +1199,184 @@ where
         }
     }
 
+    async fn fan_out_pipeline(
+        &mut self,
+        parent: ActId,
+        nodes: Vec<PipelineNode>,
+        samples: usize,
+        strategy: Strategy,
+        max_retries: usize,
+        budget: &super::Budget,
+    ) -> Result<(Actum, Option<VoteAnalysis>), super::EngineError> {
+        if samples == 0 {
+            return Err(super::EngineError::EmptyFanOut);
+        }
+        let pipeline = ExecutablePipeline {
+            nodes,
+            budget: budget.clone(),
+            max_retries,
+        };
+        pipeline.validate()?;
+        let mut siblings = Vec::with_capacity(samples);
+        for sample_index in 0..samples {
+            let run =
+                Box::pin(self.run_composed_step(parent.clone(), sample_index, &pipeline)).await?;
+            siblings.push((run.tip, run.result));
+        }
+        self.gate(budget)?;
+        let projection = acta_store::replay_checked(self.session, self.store, &parent)
+            .map_err(|error| super::EngineError::System(error.to_string()))?;
+        let mut context = render_trace_budgeted(
+            self.store,
+            &projection,
+            &parent,
+            BlockType::Aggregate,
+            self.producer.render_token_budget(),
+        );
+        context
+            .material
+            .extend(siblings.iter().map(|(id, artifact)| Exhibit {
+                id: id.clone(),
+                block: artifact.block(),
+                content: serde_json::to_string(artifact).expect("artifact serialization"),
+                role: ExhibitRole::TargetCandidate,
+            }));
+        let mut aggregate_metadata = Metadata {
+            producer: ProducerKind::Engine,
+            ..self.metadata(None, 0, 0, 0, vec![])
+        };
+        let aggregate = match strategy {
+            Strategy::Vote => aggregate_vote(&siblings)?,
+            Strategy::Rank => aggregate_rank(
+                siblings
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (id, artifact))| {
+                        (
+                            id.clone(),
+                            artifact.clone(),
+                            self.ranker.score(artifact) * 1_000 - index as i64,
+                        )
+                    })
+                    .collect(),
+            )?,
+            Strategy::Union => aggregate_union(&siblings)?,
+            Strategy::Synthesize => {
+                let expected = siblings
+                    .iter()
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>();
+                let mut attempt = 0;
+                loop {
+                    self.gate(budget)?;
+                    let started = Instant::now();
+                    let proposal = self
+                        .producer
+                        .propose_with_metadata(&encode(&context), None)
+                        .await?;
+                    self.charge(proposal.cost_micros);
+                    let metadata = self.metadata(
+                        None,
+                        attempt as u64,
+                        proposal.cost_micros,
+                        started.elapsed().as_millis() as u64,
+                        proposal.tool_calls.clone(),
+                    );
+                    let input_hash = proposal_input_hash(
+                        BlockType::Aggregate,
+                        &projection,
+                        &metadata,
+                        &(&expected, attempt),
+                    );
+                    let decoded = parse_raw(&proposal.raw)
+                        .map_err(|error| Reject {
+                            rule: "parse.json".into(),
+                            field: "$".into(),
+                            detail: error.to_string(),
+                        })
+                        .and_then(|value| decode_value(value, BlockType::Aggregate))
+                        .and_then(|artifact| {
+                            validate(
+                                &artifact,
+                                BlockType::Aggregate,
+                                &context,
+                                &projection,
+                                self.store,
+                                &parent,
+                            )?;
+                            let Artifact::Aggregate(value) = &artifact else {
+                                unreachable!()
+                            };
+                            if value.strategy != Strategy::Synthesize || value.siblings != expected
+                            {
+                                return Err(Reject {
+                                    rule: "aggregate.synthesize".into(),
+                                    field: "siblings".into(),
+                                    detail: "strategy and ordered siblings must match".into(),
+                                });
+                            }
+                            Ok(artifact)
+                        });
+                    match decoded {
+                        Ok(artifact) => {
+                            aggregate_metadata = metadata;
+                            break artifact;
+                        }
+                        Err(reject) => {
+                            self.record_failure(
+                                parent.clone(),
+                                input_hash,
+                                BlockType::Aggregate,
+                                reject.clone(),
+                                Metadata {
+                                    raw_rejected: Some(proposal.raw),
+                                    ..metadata
+                                },
+                            )?;
+                            if attempt >= max_retries {
+                                return Err(super::EngineError::Reject(reject));
+                            }
+                            attempt += 1;
+                        }
+                    }
+                }
+            }
+        };
+        validate(
+            &aggregate,
+            BlockType::Aggregate,
+            &context,
+            &projection,
+            self.store,
+            &parent,
+        )?;
+        let analysis = match &aggregate {
+            Artifact::Aggregate(value) if strategy == Strategy::Vote => Some(analyze_vote(value)),
+            _ => None,
+        };
+        let input_hash = proposal_input_hash(
+            BlockType::Aggregate,
+            &projection,
+            &aggregate_metadata,
+            &(
+                &strategy,
+                siblings.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            ),
+        );
+        let actum = Actum::success(
+            parent,
+            input_hash,
+            aggregate,
+            None,
+            aggregate_metadata,
+            now_ms(),
+        );
+        self.store.append(actum.clone())?;
+        self.session.record(&actum);
+        self.successful += 1;
+        Ok((actum, analysis))
+    }
+
     pub async fn run_composed_step(
         &mut self,
         base: ActId,
@@ -1178,6 +1415,21 @@ where
                     self.fan_out(
                         cursor.clone(),
                         (*block, *samples, strategy.clone()),
+                        pipeline.max_retries,
+                        &pipeline.budget,
+                    )
+                    .await
+                }
+                PipelineNode::FanOutPipeline {
+                    nodes,
+                    samples,
+                    strategy,
+                } => {
+                    self.fan_out_pipeline(
+                        cursor.clone(),
+                        nodes.clone(),
+                        *samples,
+                        strategy.clone(),
                         pipeline.max_retries,
                         &pipeline.budget,
                     )
@@ -1281,12 +1533,37 @@ where
                     }
                     aggregate
                 }
+                PipelineNode::FanOutPipeline {
+                    nodes,
+                    samples,
+                    strategy,
+                } => {
+                    let (aggregate, analysis) = self
+                        .fan_out_pipeline(
+                            cursor.clone(),
+                            nodes.clone(),
+                            *samples,
+                            strategy.clone(),
+                            pipeline.max_retries,
+                            &pipeline.budget,
+                        )
+                        .await?;
+                    if let Some(analysis) = analysis {
+                        analyses.push(analysis);
+                    }
+                    aggregate
+                }
                 PipelineNode::SubPipeline(_) => unreachable!("sub-pipelines are flattened"),
             };
             acta_store::advance_branch(self.session, &branch, &actum);
             cursor = actum.id.clone();
             if let Some(backtrack) = self.backtrack_target(&actum) {
-                acta_store::move_branch_cursor(self.session, &branch, &actum.id, backtrack.clone());
+                acta_store::move_branch_cursor(
+                    self.session,
+                    &branch,
+                    &actum.id,
+                    backtrack.clone(),
+                )?;
                 cursor = backtrack;
                 continue;
             }
@@ -1309,7 +1586,7 @@ where
                             &branch,
                             &actum.id,
                             target.clone(),
-                        );
+                        )?;
                         cursor = target.clone();
                     }
                 }
@@ -1370,7 +1647,7 @@ where
                 }
             };
             let branch = format!("{branch_prefix}-{}", graph_node.id);
-            self.session.branch(&branch, parent.clone());
+            self.session.branch(&branch, parent.clone())?;
             let actum = match graph_node.node {
                 PipelineNode::Block(block) => {
                     self.propose_one(parent, block, None, 0, max_retries, budget)
@@ -1382,6 +1659,15 @@ where
                     strategy,
                 } => {
                     self.fan_out(parent, (block, samples, strategy), max_retries, budget)
+                        .await?
+                        .0
+                }
+                PipelineNode::FanOutPipeline {
+                    nodes,
+                    samples,
+                    strategy,
+                } => {
+                    self.fan_out_pipeline(parent, nodes, samples, strategy, max_retries, budget)
                         .await?
                         .0
                 }
@@ -1441,7 +1727,7 @@ where
             .filter(|actum| actum.id != *target && invalidated.contains(&actum.id))
             .filter_map(|actum| actum.block().map(|block| (actum.id.clone(), block)))
             .collect::<Vec<_>>();
-        self.session.branch(new_branch, base.clone());
+        self.session.branch(new_branch, base.clone())?;
         let mut cursor = base.clone();
         let mut reproposed = Vec::new();
         for (source, block) in work {
@@ -1494,7 +1780,7 @@ where
         let mut reports = Vec::with_capacity(candidates.len());
         for (index, (_, tip)) in candidates.into_iter().enumerate() {
             let branch = format!("{branch_prefix}-{index}");
-            self.session.branch(&branch, tip);
+            self.session.branch(&branch, tip)?;
             reports.push(self.run(branch, pipeline).await?);
         }
         Ok(reports)
