@@ -39,6 +39,16 @@ fn legal_target(projection: &Projection, block: BlockType, id: &acta_core::ActId
 }
 
 fn relevant(block: BlockType, artifact: &Artifact) -> bool {
+    // A Thought has no structural projection effect, so rendering is its only
+    // channel to later blocks (see spec: Thought "reaches later blocks via
+    // rendering"). Admit it for every block being produced so a Thought's
+    // reasoning flows forward into each subsequent prompt. This mirrors the
+    // pipeline type-checker, whose Decision precondition already accepts a
+    // prior Thought (`p.thought`, scheduler.rs). Thoughts are never legal
+    // targets, so they always render as Background.
+    if matches!(artifact, Artifact::Thought(_)) {
+        return true;
+    }
     match block {
         BlockType::Thought | BlockType::Assumption => true,
         BlockType::Hypothesis => matches!(artifact, Artifact::Thought(_)),

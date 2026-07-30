@@ -1,6 +1,6 @@
 use acta_boundary::{
-    aggregate_rank, aggregate_union, aggregate_vote, encode, parse_raw, render_trace_budgeted,
-    StringProposal, StringPropose, PARSE_VERSION, RENDER_POLICY_VERSION,
+    aggregate_rank, aggregate_union, aggregate_vote, encode, human_artifact, parse_raw,
+    render_trace_budgeted, StringProposal, StringPropose, PARSE_VERSION, RENDER_POLICY_VERSION,
     SERIALIZE_TEMPLATE_VERSION, VALIDATE_VERSION,
 };
 use acta_core::*;
@@ -20,6 +20,11 @@ fn now_ms() -> u64 {
 #[derive(Clone, Debug)]
 pub enum PipelineNode {
     Block(BlockType),
+    /// Skip the LLM phase: fold `raw` (a serialized artifact) for `block` with
+    /// no model call. Decoded and validated on the same path as an LLM
+    /// proposal, so it must still satisfy the block's precondition and
+    /// `validate_b`; it simply supplies the content deterministically.
+    InjectedBlock { block: BlockType, raw: String },
     FanOut {
         block: BlockType,
         samples: usize,
@@ -226,7 +231,9 @@ impl ExecutablePipeline {
 
     fn terminal_block(&self) -> Option<BlockType> {
         self.flattened_nodes().last().and_then(|node| match node {
-            PipelineNode::Block(block) | PipelineNode::FanOut { block, .. } => Some(*block),
+            PipelineNode::Block(block)
+            | PipelineNode::InjectedBlock { block, .. }
+            | PipelineNode::FanOut { block, .. } => Some(*block),
             PipelineNode::FanOutPipeline { nodes, .. } => ExecutablePipeline {
                 nodes: nodes.clone(),
                 budget: self.budget.clone(),
@@ -246,6 +253,10 @@ impl ExecutablePipeline {
         for node in &nodes {
             let block = match node {
                 PipelineNode::Block(block) => *block,
+                // An injected block carries the same contract as its LLM
+                // counterpart: same precondition, same postcondition. Only the
+                // producer differs, so type-checking treats it identically.
+                PipelineNode::InjectedBlock { block, .. } => *block,
                 PipelineNode::FanOut { block, samples, .. } => {
                     if *samples == 0 {
                         return Err(super::EngineError::EmptyFanOut);
@@ -261,6 +272,15 @@ impl ExecutablePipeline {
                         budget: self.budget.clone(),
                         max_retries: self.max_retries,
                     };
+                    if nested
+                        .flattened_nodes()
+                        .iter()
+                        .any(|node| matches!(node, PipelineNode::InjectedBlock { .. }))
+                    {
+                        return Err(super::EngineError::InvalidPipelineGraph(
+                            "injected blocks are not allowed inside a fan-out".into(),
+                        ));
+                    }
                     nested.validate()?;
                     nested
                         .terminal_block()
@@ -855,6 +875,52 @@ where
                         return Err(super::EngineError::Reject(reject));
                     }
                 }
+            }
+        }
+    }
+
+    /// Fold a pipeline-declared artifact for `block` without a model call (the
+    /// skip-LLM producer). `raw` is decoded and validated on the same path an
+    /// LLM proposal would take, so a malformed or contract-violating injection
+    /// records a failure actum and errors — there is nothing stochastic to
+    /// retry. The full trace context (budget 0) is rendered so ref closure can
+    /// see every ancestor the injection might legally target.
+    fn inject_one(
+        &mut self,
+        parent: ActId,
+        block: BlockType,
+        raw: &str,
+        budget: &super::Budget,
+    ) -> Result<Actum, super::EngineError> {
+        self.gate(budget)?;
+        let projection = acta_store::replay_checked(self.session, self.store, &parent)
+            .map_err(|error| super::EngineError::System(error.to_string()))?;
+        let context = render_trace_budgeted(self.store, &projection, &parent, block, 0)?;
+        let metadata = self.with_input_identity(
+            Metadata {
+                producer: ProducerKind::Injected,
+                model: None,
+                sampling: None,
+                composed_step: self.composed_step.clone(),
+                ..Metadata::default()
+            },
+            InputKind::Injected,
+            &context,
+            &raw,
+        );
+        let input_hash =
+            acta_core::input_hash(block, &projection, &metadata).expect("input identity");
+        match human_artifact(raw, block, &context, &projection, self.store, &parent) {
+            Ok((artifact, _)) => {
+                let actum = Actum::success(parent, input_hash, artifact, None, metadata, now_ms());
+                self.store.append(actum.clone())?;
+                self.session.record(&actum);
+                self.successful += 1;
+                Ok(actum)
+            }
+            Err(reject) => {
+                self.record_failure(parent, input_hash, block, reject.clone(), metadata)?;
+                Err(super::EngineError::Reject(reject))
             }
         }
     }
@@ -1607,6 +1673,9 @@ where
                     )
                     .await
                     .map(|actum| (actum, None)),
+                PipelineNode::InjectedBlock { block, raw } => self
+                    .inject_one(cursor.clone(), *block, raw, &pipeline.budget)
+                    .map(|actum| (actum, None)),
                 PipelineNode::FanOut {
                     block,
                     samples,
@@ -1714,6 +1783,9 @@ where
                         &pipeline.budget,
                     )
                     .await?
+                }
+                PipelineNode::InjectedBlock { block, raw } => {
+                    self.inject_one(cursor.clone(), *block, raw, &pipeline.budget)?
                 }
                 PipelineNode::FanOut {
                     block,
@@ -1860,6 +1932,9 @@ where
                         self.propose_one(parent, block, None, 0, max_retries, budget)
                             .await?
                     }
+                    PipelineNode::InjectedBlock { block, raw } => {
+                        self.inject_one(parent, block, &raw, budget)?
+                    }
                     PipelineNode::FanOut {
                         block,
                         samples,
@@ -1942,7 +2017,12 @@ where
         let mut recommitted = Vec::new();
         let mut remapped = BTreeMap::new();
         for source in suffix {
-            let actum = if invalidated.contains(&source.id) {
+            // An injected artifact is a deterministic constant: its content did
+            // not depend on the ablated target being in view, so even inside the
+            // visibility cone it is re-executed by deterministic replay (with
+            // remapped references) rather than re-sampled from a model.
+            let stochastic = source.metadata.producer != ProducerKind::Injected;
+            let actum = if invalidated.contains(&source.id) && stochastic {
                 let block = source.block().ok_or_else(|| {
                     super::EngineError::System(format!(
                         "invalidated actum {} has no block",

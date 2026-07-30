@@ -33,6 +33,10 @@ pub enum ProducerKind {
     Human,
     Tool,
     Engine,
+    /// A pipeline-declared, precomputed artifact folded with no model call
+    /// (the skip-LLM producer). A point-mass proposal, like `Engine`, but
+    /// supplied by the pipeline author rather than computed from siblings.
+    Injected,
     Mock,
 }
 
@@ -48,6 +52,7 @@ pub struct StageVersions {
 pub enum InputKind {
     Proposal,
     Human,
+    Injected,
     Aggregate,
     Rebase,
     Merge,

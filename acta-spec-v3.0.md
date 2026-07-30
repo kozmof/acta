@@ -175,7 +175,7 @@ Acta provides a fixed vocabulary of reasoning blocks. Users compose pipelines fr
 | `CounterExample` | a specific Claim / Hypothesis | a concrete refuting case | no | falsifies a specific prior actum |
 | `Test` | a Claim / Hypothesis | a pass condition + procedure | no | defines how to check |
 | `Evidence` | a Test / tool result | an observation with provenance | **yes** | records what was found |
-| `Decision` | Claims / Evidence / Critiques | a committed choice + rationale | **no** | resolves; acts as a synchronization barrier |
+| `Decision` | Thought / Claims / Hypotheses / Evidence / Critiques | a committed choice + rationale | **no** | resolves; acts as a synchronization barrier |
 | `Aggregate` | a **list** of sibling artifacts | one artifact | no | joins replicas (see Fan-out) |
 | `Output` | Decision(s) | the final deliverable | no | terminal artifact |
 
@@ -388,8 +388,9 @@ Fibers differ in who typically proposes them — recorded per actum in metadata,
 | `Aggregate` (`vote`/`rank`/`union`) | **engine — deterministic** | no LLM call: counting, argmax, union are computed; `propose` here is a pure function, `M` degenerate |
 | `Aggregate` (`synthesize`) | LLM | a genuine reasoning actum |
 | `Output` | LLM | assembled from `grounds` |
+| any fiber (**injected**) | **pipeline author — deterministic** | the skip-LLM producer: a precomputed artifact supplied by the pipeline, folded with **no model call**. Decoded and validated on the same path as a proposal, so it still satisfies the block's precondition and `validate_b`; only the content source differs. Producer kind recorded as `Injected` |
 
-The `Aggregate` row makes a general point concrete: `propose_b : (Projection, TracePrefix) → M(A_b)` never promised an LLM — deterministic producers are just proposals whose distribution is a point mass, and they are the cheapest, most reliable moves in the system.
+The `Aggregate` and injected rows make a general point concrete: `propose_b : (Projection, TracePrefix) → M(A_b)` never promised an LLM — deterministic producers (engine-computed *or* pipeline-supplied) are just proposals whose distribution is a point mass, and they are the cheapest, most reliable moves in the system. Which producer runs a given node is a per-node choice, recorded in the actum's metadata.
 
 ---
 
@@ -553,7 +554,7 @@ At any moment, delete every projection and snapshot and refold from the trace. I
 
 ## Pipeline
 
-A pipeline is a composition of blocks whose contracts type-check. There is one projection schema (see Projection); block contracts are **refinement predicates** on its fields — e.g., `Evidence` requires a pending `Test` in the projection, `Critique` requires non-empty `active.claims`. Type-checking a pipeline means verifying that each block's precondition is guaranteed by the postconditions of the blocks before it. An ill-typed pipeline (e.g., `Evidence` before any `Test`) is rejected before execution — before any tokens are spent.
+A pipeline is a composition of blocks whose contracts type-check. There is one projection schema (see Projection); block contracts are **refinement predicates** on its fields — e.g., `Evidence` requires a pending `Test` in the projection, `Critique` requires a non-empty `active` set (a Claim, Hypothesis, or Assumption). Type-checking a pipeline means verifying that each block's precondition is guaranteed by the postconditions of the blocks before it. An ill-typed pipeline (e.g., `Evidence` before any `Test`) is rejected before execution — before any tokens are spent.
 
 Simple:
 
@@ -578,6 +579,8 @@ Debugging:
 ```text
 Input → Thought → Hypothesis → Test → Evidence → Decision
 ```
+
+**Skipping the LLM.** Any node may be declared **injected**: instead of sampling from a model, it folds a precomputed artifact supplied by the pipeline (a fixed `Assumption`, a canned `Thought`, a replayed result). An injected node is type-checked and `validate_b`-checked exactly like its sampled counterpart — same precondition, same postcondition — so injection supplies *content*, never a bypass of the pipeline contract. It is a point-mass producer (see Producer profile), recorded with producer kind `Injected`. Injection is not permitted inside a fan-out, where independent identical draws would be meaningless.
 
 ### Fan-out and joins
 
