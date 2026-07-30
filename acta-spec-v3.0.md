@@ -627,7 +627,7 @@ Ablation answers "what did this move actually change?" — as opposed to counter
 Removing `k` alone can orphacta that depend on it. There are two dependency notions, hence two ablation policies:
 
 * **Structural ablation** (the ref cone) — remove `k` and everything **ref-closed** on it: acta whose payload refs reach `k` directly or transitively. Free and pure; measures *structural* contribution — what `k`'s committed effects and the moves built on them changed. A lower bound on influence, with the rest of the record held fixed.
-* **Visibility ablation** (the visibility cone) — additionally invalidate every actum **whose context exhibited `k`**, whether or not it emitted `k`'s id. Computable: exhibits are reconstructible from recorded render parameters over the projection, so "did `j` see `k`" is a derivable predicate. The invalidated stretch must be re-proposed, so this is partial re-execution — it measures what `k`'s *presence* changed, at the cost of fresh samples.
+* **Visibility ablation** (the visibility cone) — additionally invalidate every actum **whose context exhibited `k`**, whether or not it emitted `k`'s id. Computable: exhibits are reconstructible from recorded render parameters over the projection, so "did `j` see `k`" is a derivable predicate. The structural ref cone is still removed. Within the additional visibility-only cone, deterministic producers are recomputed and recommitted, while stochastic producers are re-proposed. Visibility ablation therefore becomes partial re-execution exactly when that cone reaches a stochastic producer — it measures what `k`'s *presence* changed, at the cost of fresh samples.
 
 The gap between the cones is real: later acta were sampled with `k` in view even when they never referenced it. Structural ablation deliberately ignores that; visibility ablation prices it in.
 
@@ -635,7 +635,7 @@ By the ancestor-only-references lemma (see Context), both cones are **local**: e
 
 ### Closedness criterion
 
-An ablation is **closed** — pure, free, deterministic — iff every recomputation in its cone hits only **deterministic producers** (engine-computed `Aggregate` with `vote`/`rank`/`union`; any point-mass `propose`). At the first stochastic node (`synthesize`, or any re-proposal in a visibility cone), the ablation degrades into partial re-execution and inherits sampling variance. The purity boundary of the fold is exactly the deterministic-producer boundary.
+An ablation is **closed** — pure, free, deterministic — iff every recomputation in its visibility-only cone hits only **deterministic producers** (engine-computed `Aggregate` with `vote`/`rank`/`union`; any point-mass `propose`, including an injected actum). An injected actum in the structural ref cone is removed rather than recommitted: its payload refers directly or transitively to an omitted actum, so replay would violate reference closure. An injected actum that merely saw the omitted actum is deterministically recommitted. At the first stochastic node (`synthesize`, or any stochastic re-proposal in a visibility cone), the ablation degrades into partial re-execution and inherits sampling variance. The purity boundary of the fold is exactly the deterministic-producer boundary.
 
 ---
 

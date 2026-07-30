@@ -1,7 +1,7 @@
 //! Skip-LLM (injected) producer: a pipeline node that folds a precomputed
 //! artifact with no model call, on the same decode/validate path as a proposal.
 
-use acta_boundary::{ProduceError, Propose};
+use acta_boundary::{render_trace_budgeted, ProduceError, Propose};
 use acta_core::*;
 use acta_engine::*;
 use acta_store::{ActaStore, MemoryStore, Session};
@@ -18,6 +18,30 @@ use std::time::Duration;
 struct DecisionProducer {
     calls: AtomicUsize,
     saw_injected_thought: AtomicBool,
+}
+
+#[derive(Default)]
+struct ThoughtClaimProducer;
+
+#[async_trait]
+impl Propose for ThoughtClaimProducer {
+    async fn propose(
+        &self,
+        context: &Context,
+        _sample: Option<usize>,
+    ) -> Result<String, ProduceError> {
+        let artifact = match context.move_.block {
+            BlockType::Thought => Artifact::Thought(Thought {
+                text: "reasoning".into(),
+            }),
+            BlockType::Claim => Artifact::Claim(Claim {
+                statement: "claim".into(),
+                refuted_by: "counterexample".into(),
+            }),
+            other => return Err(ProduceError::Other(format!("unexpected block {other:?}"))),
+        };
+        serde_json::to_string(&artifact).map_err(|error| ProduceError::Other(error.to_string()))
+    }
 }
 
 #[async_trait]
@@ -158,4 +182,57 @@ fn injection_is_rejected_inside_a_fan_out() {
         pipeline.validate(),
         Err(EngineError::InvalidPipelineGraph(_))
     ));
+}
+
+#[tokio::test]
+async fn ablation_removes_injection_that_references_the_target() {
+    let producer = Arc::new(ThoughtClaimProducer);
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+
+    let prefix = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::Block(BlockType::Claim),
+        ],
+        budget: budget(),
+        max_retries: 0,
+    };
+    Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .run("main", &prefix)
+        .await
+        .unwrap();
+    let claim = session.branches["main"].clone();
+    let artifact = Artifact::Test(Test {
+        target: claim.clone(),
+        procedure: "check".into(),
+        pass_condition: "passes".into(),
+    });
+    let projection = acta_store::replay_checked(&session, &store, &claim).unwrap();
+    let context = render_trace_budgeted(&store, &projection, &claim, BlockType::Test, 0).unwrap();
+    let raw = serde_json::to_string(&artifact).unwrap();
+    let mut metadata = Metadata {
+        producer: ProducerKind::Injected,
+        ..Metadata::default()
+    };
+    metadata.input_identity = Some(InputIdentity::new(InputKind::Injected, &context, &raw));
+    let input_hash = acta_core::input_hash(BlockType::Test, &projection, &metadata).unwrap();
+    let injected = Actum::success(claim.clone(), input_hash, artifact, None, metadata, 1);
+    store.append(injected.clone()).unwrap();
+    session.record(&injected);
+    acta_store::advance_branch(&mut session, "main", &injected);
+    let original_tip = session.branches["main"].clone();
+    let thought = store.get(&claim).unwrap().parent.clone();
+
+    let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_visibility_ablation(&original_tip, &claim, "without-claim", &budget(), 0)
+        .await
+        .unwrap();
+
+    assert_eq!(result.tip, thought);
+    assert!(result.reproposed.is_empty());
+    assert!(result.recommitted.is_empty());
+    assert_eq!(session.branches["main"], original_tip);
+    assert_eq!(session.branches["without-claim"], thought);
 }

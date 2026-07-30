@@ -24,7 +24,10 @@ pub enum PipelineNode {
     /// no model call. Decoded and validated on the same path as an LLM
     /// proposal, so it must still satisfy the block's precondition and
     /// `validate_b`; it simply supplies the content deterministically.
-    InjectedBlock { block: BlockType, raw: String },
+    InjectedBlock {
+        block: BlockType,
+        raw: String,
+    },
     FanOut {
         block: BlockType,
         samples: usize,
@@ -1994,6 +1997,11 @@ where
             target,
         )
         .map_err(|error| super::EngineError::System(error.to_string()))?;
+        let structurally_invalidated = acta_core::structural_cone(
+            self.store,
+            &self.session.acta.iter().cloned().collect::<Vec<_>>(),
+            target,
+        );
         let path = parent_path(self.store, original_tip)
             .map_err(|error| super::EngineError::System(error.to_string()))?;
         if !path.iter().any(|actum| actum.id == *target) {
@@ -2017,6 +2025,17 @@ where
         let mut recommitted = Vec::new();
         let mut remapped = BTreeMap::new();
         for source in suffix {
+            // A deterministic injection whose payload refers into the removed
+            // structural cone cannot be replayed: retaining the original
+            // reference would violate ancestor/ref closure, and there is no
+            // replacement actum to remap it to. Remove it with the structural
+            // cascade. Injections that only saw the target remain deterministic
+            // and can still be recommitted below.
+            if source.metadata.producer == ProducerKind::Injected
+                && structurally_invalidated.contains(&source.id)
+            {
+                continue;
+            }
             // An injected artifact is a deterministic constant: its content did
             // not depend on the ablated target being in view, so even inside the
             // visibility cone it is re-executed by deterministic replay (with

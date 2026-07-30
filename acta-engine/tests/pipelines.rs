@@ -830,7 +830,7 @@ async fn visibility_ablation_reruns_aggregate_families() {
 }
 
 #[tokio::test]
-async fn visibility_ablation_recommits_unaffected_suffix_and_remaps_refs() {
+async fn visibility_ablation_reproposes_thought_visible_suffix() {
     let producer = Arc::new(ContextProducer {
         calls: AtomicUsize::new(0),
         evidence_outcome: Outcome::Pass,
@@ -859,14 +859,14 @@ async fn visibility_ablation_recommits_unaffected_suffix_and_remaps_refs() {
         .run_visibility_ablation(&original_tip, &target, "without-thought", &budget(), 0)
         .await
         .unwrap();
-    assert!(result.reproposed.is_empty());
-    assert_eq!(result.recommitted.len(), 2);
+    assert_eq!(result.reproposed.len(), 2);
+    assert!(result.recommitted.is_empty());
     let output = store.get(&result.tip).unwrap();
     let Artifact::Output(value) = output.artifact.as_ref().unwrap() else {
         panic!("output")
     };
-    assert_eq!(value.grounds, vec![result.recommitted[0].clone()]);
-    assert_eq!(output.parent, result.recommitted[0]);
+    assert_eq!(value.grounds, vec![result.reproposed[0].clone()]);
+    assert_eq!(output.parent, result.reproposed[0]);
     assert_eq!(session.branches["main"], original_tip);
 }
 
