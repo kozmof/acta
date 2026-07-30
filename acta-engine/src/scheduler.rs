@@ -2025,22 +2025,22 @@ where
         let mut recommitted = Vec::new();
         let mut remapped = BTreeMap::new();
         for source in suffix {
-            // A deterministic injection whose payload refers into the removed
-            // structural cone cannot be replayed: retaining the original
-            // reference would violate ancestor/ref closure, and there is no
-            // replacement actum to remap it to. Remove it with the structural
-            // cascade. Injections that only saw the target remain deterministic
-            // and can still be recommitted below.
-            if source.metadata.producer == ProducerKind::Injected
-                && structurally_invalidated.contains(&source.id)
-            {
+            // The structural reference cone is removed for every producer.
+            // Re-proposal applies only to the additional visibility-only cone;
+            // otherwise a move that still names an omitted ancestor would fail
+            // reference closure or target-lifecycle validation.
+            if structurally_invalidated.contains(&source.id) {
                 continue;
             }
-            // An injected artifact is a deterministic constant: its content did
-            // not depend on the ablated target being in view, so even inside the
-            // visibility cone it is re-executed by deterministic replay (with
-            // remapped references) rather than re-sampled from a model.
-            let stochastic = source.metadata.producer != ProducerKind::Injected;
+            // Point-mass injected and engine-replayed artifacts are recommitted
+            // with remapped references. An engine Aggregate is the exception:
+            // visibility invalidation reaches its replica family, whose inputs
+            // must be regenerated before the deterministic join is recomputed.
+            let stochastic = match source.metadata.producer {
+                ProducerKind::Injected => false,
+                ProducerKind::Engine => source.block() == Some(BlockType::Aggregate),
+                _ => true,
+            };
             let actum = if invalidated.contains(&source.id) && stochastic {
                 let block = source.block().ok_or_else(|| {
                     super::EngineError::System(format!(

@@ -789,6 +789,48 @@ async fn visibility_ablation_reproposes_seen_descendants_on_a_new_branch() {
 }
 
 #[tokio::test]
+async fn visibility_ablation_removes_the_structural_reference_cone() {
+    let producer = Arc::new(ContextProducer {
+        calls: AtomicUsize::new(0),
+        evidence_outcome: Outcome::Pass,
+        evidence_calls: AtomicUsize::new(0),
+    });
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::Block(BlockType::Claim),
+            PipelineNode::Block(BlockType::Test),
+        ],
+        budget: budget(),
+        max_retries: 0,
+    };
+    Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .run("main", &pipeline)
+        .await
+        .unwrap();
+    let original_tip = session.branches["main"].clone();
+    let path = parent_path(&store, &original_tip).unwrap();
+    let thought = path[0].id.clone();
+    let claim = path[1].id.clone();
+    let test = path[2].id.clone();
+
+    let result = Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .run_visibility_ablation(&original_tip, &claim, "without-claim", &budget(), 0)
+        .await
+        .unwrap();
+
+    assert!(result.invalidated.contains(&claim));
+    assert!(result.invalidated.contains(&test));
+    assert_eq!(result.tip, thought);
+    assert!(result.reproposed.is_empty());
+    assert!(result.recommitted.is_empty());
+    assert_eq!(producer.calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
 async fn visibility_ablation_reruns_aggregate_families() {
     let producer = Arc::new(ContextProducer {
         calls: AtomicUsize::new(0),

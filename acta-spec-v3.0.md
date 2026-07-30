@@ -177,7 +177,7 @@ Acta provides a fixed vocabulary of reasoning blocks. Users compose pipelines fr
 | `Evidence` | a Test / tool result | an observation with provenance | **yes** | records what was found |
 | `Decision` | Thought / Claims / Hypotheses / Evidence / Critiques | a committed choice + rationale | **no** | resolves; acts as a synchronization barrier |
 | `Aggregate` | a **list** of sibling artifacts | one artifact | no | joins replicas (see Fan-out) |
-| `Output` | Decision(s) | the final deliverable | no | terminal artifact |
+| `Output` | Decision(s) | the final deliverable | no | terminal deliverable (does not implicitly halt) |
 
 Contract rules:
 
@@ -200,7 +200,7 @@ Every block execution produces one actum — an immutable record:
 ```rust
 Actum {
     id            // content-addressed hash
-    block         // BlockType — DERIVED: equals tag(artifact); disagreement is unrepresentable
+    block         // BlockType — DERIVED and denormalized; integrity verification requires it to equal tag(artifact)
     parent        // id of the position this actum extends (fold flow;
                   // exactly one — an Aggregate's parent is the pre-fan-out node)
     references    // DERIVED: union of all ActIds in the artifact payload,
@@ -210,7 +210,7 @@ Actum {
     artifact      // the typed payload: one fiber of Σ b . A_b
                   // (absent when execution = failure)
     supersedes    // optional id of an actum this one revises
-    metadata      // producer identity (llm | human | tool); typed input-identity kind + variation digest; model + sampling
+    metadata      // producer identity (llm | human | tool | engine | injected | mock); typed input-identity kind + variation digest; model + sampling
                   // parameters (llm stage); selection policy version + token
                   // budget (render stage); template version (serialize stage);
                   // parse/validate versions (decode stage); raw rejected string
@@ -370,7 +370,7 @@ Assumption:
 Test:
   pending ──Evidence(Pass)──► passed
   pending ──Evidence(Fail)──► closed.failed_tests   (backtrack trigger)
-  pending ──Evidence(Inconclusive)──► pending        (marked, cursor unmoved)
+  pending ──Evidence(Inconclusive)──► pending        (marked; actum committed, pipeline position repeats)
 ```
 
 This is a consistency cross-check, not new mechanism: **the `apply` table is exactly the union of these labeled transition systems** — every arrow above is an `apply` row, and every status is a projection field. If a future fiber change adds an arrow with no `apply` row (or vice versa), one of the two is wrong.
@@ -518,7 +518,7 @@ Context {
 Exhibit {
     id      : ActId                            // the id vocabulary of the move (see ref closure)
     block   : BlockType                        // what kind of thing this is
-    content : str                              // the dereferenced prose (statement, objection, …)
+    content : str                              // the dereferenced serialized artifact (including its prose fields)
     role    : TargetCandidate | Background     // why it was selected (serialization ordering hint)
 }
 ```
@@ -595,7 +595,7 @@ Research-pipeline ×3 → Aggregate(synthesize)
 
 ### Control flow on failure
 
-* A failed `Test` — concretely, an `Evidence` actum with `outcome = Fail` — or a `Critique` with `severity = Fatal` routes control to a **backtrack**: execution resumes from the projection at the position before the invalidated actum (a prefix address). The failed branch remains recorded. (`severity = Weakening` and `outcome = Inconclusive` mark without moving the cursor.)
+* A failed `Test` — concretely, an `Evidence` actum with `outcome = Fail` — or a `Critique` with `severity = Fatal` routes control to a **backtrack**: execution resumes from the projection at the position before the invalidated actum (a prefix address). The failed branch remains recorded. (`severity = Weakening` advances normally; `outcome = Inconclusive` records the Evidence and advances the branch cursor but leaves `pipeline_position` unchanged, so the Evidence position repeats.)
 * A `Decision` block routes via its `route` field — `Continue`, `GoTo(ancestor ActId on the parent path)` (bounded by an iteration budget), or `Halt`.
 * Every pipeline runs under an explicit **budget**: max acta, cost ceiling, wall-clock limit, or a halting `Decision`. There is no unbounded reasoning.
 
@@ -627,7 +627,7 @@ Ablation answers "what did this move actually change?" — as opposed to counter
 Removing `k` alone can orphacta that depend on it. There are two dependency notions, hence two ablation policies:
 
 * **Structural ablation** (the ref cone) — remove `k` and everything **ref-closed** on it: acta whose payload refs reach `k` directly or transitively. Free and pure; measures *structural* contribution — what `k`'s committed effects and the moves built on them changed. A lower bound on influence, with the rest of the record held fixed.
-* **Visibility ablation** (the visibility cone) — additionally invalidate every actum **whose context exhibited `k`**, whether or not it emitted `k`'s id. Computable: exhibits are reconstructible from recorded render parameters over the projection, so "did `j` see `k`" is a derivable predicate. The structural ref cone is still removed. Within the additional visibility-only cone, deterministic producers are recomputed and recommitted, while stochastic producers are re-proposed. Visibility ablation therefore becomes partial re-execution exactly when that cone reaches a stochastic producer — it measures what `k`'s *presence* changed, at the cost of fresh samples.
+* **Visibility ablation** (the visibility cone) — additionally invalidate every actum **whose context exhibited `k`**, whether or not it emitted `k`'s id. Computable: exhibits are reconstructible from recorded render parameters over the projection, so "did `j` see `k`" is a derivable predicate. The structural ref cone is still removed. Within the additional visibility-only cone, deterministic artifacts that remain valid are recommitted, while stochastic producers are re-proposed. Visibility ablation therefore becomes partial re-execution exactly when that cone reaches a stochastic producer — it measures what `k`'s *presence* changed, at the cost of fresh samples.
 
 The gap between the cones is real: later acta were sampled with `k` in view even when they never referenced it. Structural ablation deliberately ignores that; visibility ablation prices it in.
 
@@ -635,7 +635,7 @@ By the ancestor-only-references lemma (see Context), both cones are **local**: e
 
 ### Closedness criterion
 
-An ablation is **closed** — pure, free, deterministic — iff every recomputation in its visibility-only cone hits only **deterministic producers** (engine-computed `Aggregate` with `vote`/`rank`/`union`; any point-mass `propose`, including an injected actum). An injected actum in the structural ref cone is removed rather than recommitted: its payload refers directly or transitively to an omitted actum, so replay would violate reference closure. An injected actum that merely saw the omitted actum is deterministically recommitted. At the first stochastic node (`synthesize`, or any stochastic re-proposal in a visibility cone), the ablation degrades into partial re-execution and inherits sampling variance. The purity boundary of the fold is exactly the deterministic-producer boundary.
+An ablation is **closed** — pure, free, deterministic — iff every recomputation in its visibility-only cone can reuse retained inputs or hits only **deterministic producers**. An actum in the structural ref cone is removed regardless of producer because its payload refers directly or transitively to an omitted actum. An injected actum that merely saw the omitted actum is deterministically recommitted. `vote`, `rank`, and `union` are deterministic functions of fixed siblings; however, when a visibility ablation invalidates those sibling proposals, the executor must regenerate the family before applying the deterministic join, and the run inherits the siblings' sampling variance. At the first stochastic producer (`synthesize`, an invalidated replica draw, or any other stochastic re-proposal), the ablation degrades into partial re-execution. The purity boundary is the deterministic-producer boundary together with the validity of its retained inputs.
 
 ---
 
@@ -678,7 +678,7 @@ Joining branches with *different* suffixes is harder than joining replicas.
 * The per-block **Commutes** flag drives auto-merge: commuting acta (independent `Evidence`) merge by union without conflict; non-commuting acta (`Decision` on the same question) surface as conflicts requiring a human actum or a resolving `Aggregate`/`Decision`.
 * The same flags define **parallel-execution eligibility** and synchronization barriers. Execution is parallel only where the pipeline explicitly declares independent work (fan-out or independent DAG nodes); a linear pipeline remains ordered because each proposal may depend on the preceding projection. Non-commuting blocks are always barriers.
 
-The current executor runs independent replica draws concurrently. General scheduling of independent, heterogeneous DAG nodes is an optimization permitted by these semantics, not a replay-visible requirement.
+The current executor runs independent replica draws concurrently and concurrently prefetches independent commuting block calls within a heterogeneous DAG layer; commits remain deterministic in topological order. Broader DAG scheduling is an optimization permitted by these semantics, not a replay-visible requirement.
 
 ---
 
@@ -708,10 +708,10 @@ Individual acta are the evaluation units. Metrics, in order of grounding:
 * **agreement rate** across replicas, read from `Aggregate.distribution` in the trace (empirical confidence — see Fan-out)
 * **downstream usefulness** — how often later acta reference this artifact; whether branches containing it outperform siblings
 * **execution success** and Test pass rates
-* **credit assignment, a cost-ordered three-rung ladder** — (1) *structural ablation*: `project(v \ k)` over the ref cone — free, pure, "what did this move's commitments change, record held fixed"; (2) *visibility ablation*: also re-propose everything that saw `k` — partial re-execution, "what did its presence change"; (3) *counterfactual branching*: resample from the prefix — full cost, "what would a different move have done." Pivotality from `Aggregate.distribution` is rung 0: often free of even the refold
+* **credit assignment, a cost-ordered three-rung ladder** — (1) *structural ablation*: `project(v \ k)` over the ref cone — free, pure, "what did this move's commitments change, record held fixed"; (2) *visibility ablation*: also invalidate everything that saw `k`, deterministically recommitting valid point-mass results and re-proposing stochastic results — partial re-execution, "what did its presence change"; (3) *counterfactual branching*: resample from the prefix — full cost, "what would a different move have done." Pivotality from `Aggregate.distribution` is rung 0: often free of even the refold
 * cost and latency
 
-Self-reported confidence is recorded but never treated as calibrated.
+Self-reported confidence is neither part of the normative artifact schemas nor treated as calibrated; empirical agreement is the recorded confidence signal.
 
 Boundary stages are evaluated on their own signals: `serialize` and `parse` against decode success rates (fast, local); `render_b` policies against downstream metrics (slow, global). Stage versions in metadata make both measurable per actum.
 
@@ -724,8 +724,8 @@ Because the vocabulary is fixed, traces are comparable **across projects**: e.g.
 ## Execution Engine
 
 * **Long-running reasoning** = repeated bounded steps: load session → run next actum → store artifact → run tools → store observations → continue. No single model invocation is assumed to complete the reasoning.
-* **Memoization**: the cache sits on `propose_b` alone — `hash(b, input projection, rendered-context digest, stage versions, typed variation digest) → A_b` — where stage versions cover render policy, serialize template, model + sampling parameters, and parse/validate versions, since the proposal distribution depends on all of them. `apply` is pure and cheap; it is never cached. Same block, same projection, same rendered context, and same stages reuses the stored artifact instead of re-invoking the model. Editing a mid-trace actum invalidates only its downstream suffix; the upstream prefix is cache-valid by construction (build-system semantics).
-* **Termination**: every session runs under a budget (actum count, cost, wall-clock) and/or a halting predicate; a fixed point (`apply` produces no projection change and no block proposes new work) is a natural stop condition.
+* **Memoization**: the cache sits on `propose_b` alone — `hash(b, input projection, rendered-context digest, stage versions, typed variation digest) → A_b` — where the key covers render policy, serialize template, model + sampling parameters, parse/validate versions, and the render token budget, since the proposal distribution depends on all of them. `apply` is pure and cheap; it is never cached. Same complete key reuses the stored artifact instead of re-invoking the model. Editing a mid-trace actum invalidates only its downstream suffix; the upstream prefix is cache-valid by construction (build-system semantics).
+* **Termination**: every executable pipeline carries a finite actum-count and wall-clock budget (with an optional cost ceiling), and a `Decision` may halt earlier. `Output` marks the projection completable but does not implicitly halt; later declared nodes may still run. Fixed-point detection is not implemented.
 
 ---
 
@@ -738,7 +738,7 @@ Because the vocabulary is fixed, traces are comparable **across projects**: e.g.
 5. **Two edge kinds**: the fold flows only along parent edges — each actum has exactly one parent, so parents form a path to `s₀`; provenance flows only along reference edges (critique→claim, aggregate→siblings, evidence→test), and referenced content reaches blocks via rendering, never via the fold.
 6. **Bounded execution**: no pipeline runs without a budget or halting predicate.
 7. **Stateless block calls**: by type — `propose_b` outputs no projection, and its prompt is a pure function of `(projection, addressed trace prefix, blockType)`, via `encode = serialize ∘ render` with both stages pure and their versions recorded in metadata; inter-call memory exists solely as acta. ("Stateless" survives the v2.10 purge as an adjective: it names a property of calls, not the derived object.)
-8. **Schema coherence**: `act.block = tag(act.artifact)` (derived, so unrepresentable otherwise); every `A_b` field has a consumer among `apply`/`render`/`validate`/evaluation; `A_b`, `apply`'s case, and `validate_b` version together (the coupled triple).
+8. **Schema coherence**: `act.block = tag(act.artifact)` (derived and integrity-verified on load/append); every `A_b` field has a consumer among `apply`/`render`/`validate`/evaluation; `A_b`, `apply`'s case, and `validate_b` version together (the coupled triple).
 9. **Ref closure**: every `ActId` in a proposed artifact appears among its context's exhibits — `refs(a) ⊆ ids(context.material)`. A move can only target what its renderer showed it; hallucinated ids are rejected at `validate` regardless of collision.
 
 Invariants 1, 2, and 7 share one operational check: delete every projection and snapshot, refold from the trace, and verify behavior is unchanged (the litmus test in Projection).
