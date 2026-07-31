@@ -167,6 +167,33 @@ fn goto_must_be_ancestor() {
 }
 
 #[test]
+fn goto_accepts_root_as_an_ancestor_position() {
+    let parent = id("parent");
+    let root = ActId::root();
+    let artifact = Artifact::Decision(Decision {
+        question: "q".into(),
+        choice: "c".into(),
+        rationale: "r".into(),
+        resolves: vec![],
+        route: Route::GoTo(root.clone()),
+    });
+    let view = View {
+        parents: BTreeMap::from([(parent.clone(), root.clone())]),
+        ..View::default()
+    };
+
+    validate(
+        &artifact,
+        BlockType::Decision,
+        &context(BlockType::Decision, vec![(root, BlockType::Thought)]),
+        &Projection::new("goal"),
+        &view,
+        &parent,
+    )
+    .unwrap();
+}
+
+#[test]
 fn aggregate_distribution_must_be_total() {
     let parent = id("parent");
     let sibling = id("sibling");

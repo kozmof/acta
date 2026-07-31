@@ -43,10 +43,12 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
             match x.outcome {
                 Outcome::Pass => {
                     p.pending_tests.get_mut().remove(&x.test);
+                    p.inconclusive_tests.get_mut().remove(&x.test);
                     p.passed_tests.get_mut().insert(x.test.clone());
                 }
                 Outcome::Fail => {
                     p.pending_tests.get_mut().remove(&x.test);
+                    p.inconclusive_tests.get_mut().remove(&x.test);
                     p.closed.get_mut().failed_tests.insert(x.test.clone());
                 }
                 Outcome::Inconclusive => {

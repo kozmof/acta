@@ -105,6 +105,45 @@ fn test_lifecycle_all_outcomes() {
 }
 
 #[test]
+fn terminal_test_outcome_clears_prior_inconclusive_marker() {
+    for terminal in [Outcome::Pass, Outcome::Fail] {
+        let test = id("test");
+        let mut projection = apply(
+            &Projection::new("goal"),
+            &test,
+            &Artifact::Test(Test {
+                target: id("claim"),
+                procedure: "p".into(),
+                pass_condition: "c".into(),
+            }),
+        );
+        for (evidence_id, outcome) in [
+            (id("inconclusive"), Outcome::Inconclusive),
+            (id("terminal"), terminal.clone()),
+        ] {
+            projection = apply(
+                &projection,
+                &evidence_id,
+                &Artifact::Evidence(Evidence {
+                    test: test.clone(),
+                    observation: "observed".into(),
+                    source: "fixture".into(),
+                    outcome,
+                }),
+            );
+        }
+
+        assert!(!projection.inconclusive_tests.contains(&test));
+        assert!(!projection.pending_tests.contains_key(&test));
+        match terminal {
+            Outcome::Pass => assert!(projection.passed_tests.contains(&test)),
+            Outcome::Fail => assert!(projection.closed.failed_tests.contains(&test)),
+            Outcome::Inconclusive => unreachable!(),
+        }
+    }
+}
+
+#[test]
 fn failed_actum_is_a_fold_noop() {
     let root = Projection::new("goal");
     let failed = Actum::failure(

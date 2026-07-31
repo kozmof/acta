@@ -197,9 +197,12 @@ pub fn validate<V: ValidationView>(
             if let Route::GoTo(id) = &x.route {
                 let mut cursor = parent.clone();
                 let mut found = false;
-                while cursor != ActId::root() {
+                loop {
                     if &cursor == id {
                         found = true;
+                        break;
+                    }
+                    if cursor == ActId::root() {
                         break;
                     }
                     let Some(next) = view.parent_of(&cursor) else {
