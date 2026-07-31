@@ -9,5 +9,8 @@ path = "src/main.rs"
 [dependencies]
 acta-boundary = { path = "../acta-boundary" }
 acta-core = { path = "../acta-core" }
+acta-engine = { path = "../acta-engine" }
 acta-store = { path = "../acta-store" }
+serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true

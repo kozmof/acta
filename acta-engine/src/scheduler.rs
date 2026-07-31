@@ -975,6 +975,53 @@ where
         Ok(())
     }
 
+    async fn prefetch_samples(
+        &mut self,
+        parent: &ActId,
+        block: BlockType,
+        sample_indices: impl IntoIterator<Item = usize>,
+    ) -> Result<(), super::EngineError> {
+        let projection = acta_store::replay_checked(self.session, self.store, parent)
+            .map_err(|error| super::EngineError::System(error.to_string()))?;
+        let context = render_trace_budgeted(
+            self.store,
+            &projection,
+            parent,
+            block,
+            self.producer.render_token_budget(),
+        )?;
+        let prompt = encode(&context);
+        let mut tasks = Vec::new();
+        for sample_index in sample_indices {
+            let input_hash = self.input_hash(block, &projection, Some(sample_index), &context);
+            let producer = Arc::clone(&self.producer);
+            let prompt = prompt.clone();
+            let started = Instant::now();
+            tasks.push((
+                input_hash,
+                started,
+                tokio::spawn(async move {
+                    producer
+                        .propose_with_metadata(&prompt, Some(sample_index))
+                        .await
+                }),
+            ));
+        }
+        for (input_hash, started, task) in tasks {
+            let outcome = task
+                .await
+                .map_err(|error| super::EngineError::System(error.to_string()))?;
+            self.prefetched.insert(
+                input_hash,
+                PrefetchedProposal {
+                    outcome,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                },
+            );
+        }
+        Ok(())
+    }
+
     async fn fan_out(
         &mut self,
         parent: ActId,
@@ -1196,6 +1243,8 @@ where
                     break;
                 }
                 let first_index = siblings.len();
+                self.prefetch_samples(&parent, block, first_index..first_index + additional)
+                    .await?;
                 for sample_index in first_index..first_index + additional {
                     let draw = self
                         .propose_one(
@@ -1491,11 +1540,96 @@ where
             max_retries,
         };
         pipeline.validate()?;
+        let flattened = pipeline.flattened_nodes();
         let mut siblings = Vec::with_capacity(samples);
-        for sample_index in 0..samples {
-            let run =
-                Box::pin(self.run_composed_step(parent.clone(), sample_index, &pipeline)).await?;
-            siblings.push((run.tip, run.result));
+        if flattened
+            .iter()
+            .all(|node| matches!(node, PipelineNode::Block(_)))
+        {
+            let length = flattened.len();
+            let mut cursors = vec![parent.clone(); samples];
+            for (position, node) in flattened.iter().enumerate() {
+                let PipelineNode::Block(block) = node else {
+                    unreachable!()
+                };
+                let mut tasks = Vec::with_capacity(samples);
+                for (sample_index, cursor) in cursors.iter().enumerate() {
+                    let projection =
+                        acta_store::replay_checked(self.session, self.store, cursor)
+                            .map_err(|error| super::EngineError::System(error.to_string()))?;
+                    let context = render_trace_budgeted(
+                        self.store,
+                        &projection,
+                        cursor,
+                        *block,
+                        self.producer.render_token_budget(),
+                    )?;
+                    let variation = sample_index.saturating_mul(length).saturating_add(position);
+                    let input_hash =
+                        self.input_hash(*block, &projection, Some(variation), &context);
+                    let producer = Arc::clone(&self.producer);
+                    let prompt = encode(&context);
+                    let started = Instant::now();
+                    tasks.push((
+                        input_hash,
+                        started,
+                        tokio::spawn(async move {
+                            producer
+                                .propose_with_metadata(&prompt, Some(variation))
+                                .await
+                        }),
+                    ));
+                }
+                for (input_hash, started, task) in tasks {
+                    let outcome = task
+                        .await
+                        .map_err(|error| super::EngineError::System(error.to_string()))?;
+                    self.prefetched.insert(
+                        input_hash,
+                        PrefetchedProposal {
+                            outcome,
+                            latency_ms: started.elapsed().as_millis() as u64,
+                        },
+                    );
+                }
+                for (sample_index, cursor) in cursors.iter_mut().enumerate() {
+                    self.composed_step = Some(ComposedStep {
+                        base: parent.clone(),
+                        sample_index,
+                        position,
+                        length,
+                    });
+                    let variation = sample_index.saturating_mul(length).saturating_add(position);
+                    let actum = self
+                        .propose_one(
+                            cursor.clone(),
+                            *block,
+                            Some(variation),
+                            0,
+                            max_retries,
+                            budget,
+                        )
+                        .await?;
+                    *cursor = actum.id;
+                }
+            }
+            self.composed_step = None;
+            for cursor in cursors {
+                let artifact = self
+                    .store
+                    .get(&cursor)
+                    .and_then(|actum| actum.artifact.clone())
+                    .ok_or_else(|| {
+                        super::EngineError::System("composed step has no terminal artifact".into())
+                    })?;
+                siblings.push((cursor, artifact));
+            }
+        } else {
+            for sample_index in 0..samples {
+                let run = Box::pin(self.run_composed_step(parent.clone(), sample_index, &pipeline))
+                    .await?;
+                siblings.push((run.tip, run.result));
+            }
         }
         self.gate(budget)?;
         let projection = acta_store::replay_checked(self.session, self.store, &parent)

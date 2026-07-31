@@ -1,8 +1,10 @@
+mod openai_compatible;
 mod producers;
 mod render;
 mod string_boundary;
 use acta_core::*;
 use async_trait::async_trait;
+pub use openai_compatible::*;
 pub use producers::*;
 pub use render::*;
 use schemars::schema_for;
@@ -61,6 +63,9 @@ pub fn instruction(b: BlockType) -> &'static str {
         BlockType::Aggregate => "Join sibling artifacts.",
         BlockType::Output => "Produce the final deliverable grounded in decisions.",
     }
+}
+pub fn serialize_json(value: &serde_json::Value) -> String {
+    serde_json::to_string(value).expect("serialize JSON")
 }
 pub fn serialize(c: &Context) -> String {
     serde_json::to_string_pretty(c).expect("serialize")

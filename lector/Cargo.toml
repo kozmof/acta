@@ -6,3 +6,7 @@ license.workspace = true
 [[bin]]
 name = "lector"
 path = "src/main.rs"
+[dependencies]
+acta-core = { path = "../acta-core" }
+acta-store = { path = "../acta-store" }
+serde_json.workspace = true
