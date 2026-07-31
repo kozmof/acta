@@ -248,11 +248,18 @@ impl ExecutablePipeline {
     }
 
     pub fn validate(&self) -> Result<(), super::EngineError> {
+        self.validate_from(SymbolicProjection::default())
+            .map(|_| ())
+    }
+
+    fn validate_from(
+        &self,
+        mut p: SymbolicProjection,
+    ) -> Result<SymbolicProjection, super::EngineError> {
         let nodes = self.flattened_nodes();
         if nodes.is_empty() {
             return Err(super::EngineError::IllTyped(BlockType::Thought));
         }
-        let mut p = SymbolicProjection::default();
         for node in &nodes {
             let block = match node {
                 PipelineNode::Block(block) => *block,
@@ -284,7 +291,10 @@ impl ExecutablePipeline {
                             "injected blocks are not allowed inside a fan-out".into(),
                         ));
                     }
-                    nested.validate()?;
+                    // A replicated sub-pipeline is a step at the surrounding
+                    // position, so its first node inherits the projection
+                    // established by the outer pipeline.
+                    nested.validate_from(p.clone())?;
                     nested
                         .terminal_block()
                         .ok_or(super::EngineError::IllTyped(BlockType::Aggregate))?
@@ -301,7 +311,9 @@ impl ExecutablePipeline {
                     BlockType::Critique => p.claim || p.hypothesis || p.assumption,
                     BlockType::CounterExample | BlockType::Test => p.claim || p.hypothesis,
                     BlockType::Evidence => p.pending_test,
-                    BlockType::Decision => p.thought || p.claim || p.evidence || p.critique,
+                    BlockType::Decision => {
+                        p.thought || p.claim || p.hypothesis || p.evidence || p.critique
+                    }
                     BlockType::Aggregate => false,
                     BlockType::Output => p.decision,
                 }
@@ -377,7 +389,7 @@ impl ExecutablePipeline {
                 _ => {}
             }
         }
-        Ok(())
+        Ok(p)
     }
 }
 

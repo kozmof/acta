@@ -115,6 +115,41 @@ fn decision_rejects_unrelated_assumption_material() {
 }
 
 #[test]
+fn decision_accepts_hypothesis_material() {
+    let pipeline = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::Block(BlockType::Hypothesis),
+            PipelineNode::Block(BlockType::Decision),
+        ],
+        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        max_retries: 0,
+    };
+    pipeline.validate().unwrap();
+}
+
+#[test]
+fn replicated_subpipeline_inherits_outer_projection_contracts() {
+    let pipeline = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::Block(BlockType::Claim),
+            PipelineNode::FanOutPipeline {
+                nodes: vec![
+                    PipelineNode::Block(BlockType::Test),
+                    PipelineNode::Block(BlockType::Evidence),
+                ],
+                samples: 3,
+                strategy: acta_core::Strategy::Synthesize,
+            },
+        ],
+        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        max_retries: 0,
+    };
+    pipeline.validate().unwrap();
+}
+
+#[test]
 fn evidence_postcondition_is_not_assumed_to_preserve_pending_test() {
     let pipeline = ExecutablePipeline {
         nodes: vec![
