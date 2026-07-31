@@ -190,6 +190,88 @@ pub struct BranchEvaluation {
     pub completable: bool,
 }
 
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub struct BranchQuality {
+    pub completable: bool,
+    pub outputs: usize,
+    pub net_tests: i128,
+    pub net_execution: i128,
+    pub negative_cost_micros: i128,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ActumBranchPerformance {
+    pub containing_branches: u64,
+    pub sibling_branches: u64,
+    pub wins: u64,
+    pub losses: u64,
+    pub ties: u64,
+}
+
+fn branch_quality(branch: &BranchEvaluation) -> BranchQuality {
+    BranchQuality {
+        completable: branch.completable,
+        outputs: branch.outputs,
+        net_tests: branch.trace.tests_passed as i128 - branch.trace.tests_failed as i128,
+        net_execution: branch.trace.successes as i128 - branch.trace.failures as i128,
+        negative_cost_micros: -(branch.trace.cost_micros as i128),
+    }
+}
+
+/// Compare each actum-bearing branch with sibling branches that omit it.
+/// Quality is ordered by completion, outputs, net Test result, execution result,
+/// then lower cost. The report makes per-actum branch contribution queryable.
+pub fn evaluate_actum_branch_performance<V: TraceView>(
+    view: &V,
+    root: &Projection,
+    tips: &BTreeMap<String, ActId>,
+) -> Result<BTreeMap<ActId, ActumBranchPerformance>, FoldError> {
+    let branches = evaluate_branches(view, root, tips)?;
+    let paths = tips
+        .iter()
+        .map(|(name, tip)| {
+            Ok((
+                name.clone(),
+                parent_path(view, tip)?
+                    .into_iter()
+                    .map(|actum| actum.id.clone())
+                    .collect::<BTreeSet<_>>(),
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>, FoldError>>()?;
+    let all = paths.values().flatten().cloned().collect::<BTreeSet<_>>();
+    Ok(all
+        .into_iter()
+        .map(|id| {
+            let containing = paths
+                .iter()
+                .filter(|(_, path)| path.contains(&id))
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>();
+            let siblings = paths
+                .iter()
+                .filter(|(_, path)| !path.contains(&id))
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>();
+            let mut performance = ActumBranchPerformance {
+                containing_branches: containing.len() as u64,
+                sibling_branches: siblings.len() as u64,
+                ..ActumBranchPerformance::default()
+            };
+            for left in &containing {
+                for right in &siblings {
+                    match branch_quality(&branches[*left]).cmp(&branch_quality(&branches[*right])) {
+                        std::cmp::Ordering::Greater => performance.wins += 1,
+                        std::cmp::Ordering::Less => performance.losses += 1,
+                        std::cmp::Ordering::Equal => performance.ties += 1,
+                    }
+                }
+            }
+            (id, performance)
+        })
+        .collect())
+}
+
 /// Compare branch outcomes using only each tips causal parent path.
 pub fn evaluate_branches<V: TraceView>(
     view: &V,

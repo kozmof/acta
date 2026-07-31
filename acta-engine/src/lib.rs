@@ -58,6 +58,8 @@ pub enum EngineError {
     InvalidPipelineGraph(String),
     #[error("unknown branch: {0}")]
     UnknownBranch(String),
+    #[error("recorded producer is unavailable for visibility re-execution: {0}")]
+    ProducerUnavailable(String),
     #[error("system error: {0}")]
     System(String),
     #[error(transparent)]

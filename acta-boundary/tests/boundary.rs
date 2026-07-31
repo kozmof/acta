@@ -263,3 +263,31 @@ fn trace_render_reports_unknown_positions() {
     .unwrap_err();
     assert_eq!(error, FoldError::Unknown(ActId("missing".into())));
 }
+
+#[test]
+fn evidence_union_pools_differing_outcomes_conservatively() {
+    let test = ActId("test".into());
+    let evidence = |id: &str, outcome| {
+        (
+            ActId(id.into()),
+            Artifact::Evidence(Evidence {
+                test: test.clone(),
+                observation: id.into(),
+                source: id.into(),
+                outcome,
+            }),
+        )
+    };
+    let Artifact::Aggregate(value) = aggregate_union(&[
+        evidence("pass", Outcome::Pass),
+        evidence("inconclusive", Outcome::Inconclusive),
+        evidence("fail", Outcome::Fail),
+    ])
+    .unwrap() else {
+        panic!("aggregate")
+    };
+    let Artifact::Evidence(result) = *value.result else {
+        panic!("evidence")
+    };
+    assert_eq!(result.outcome, Outcome::Fail);
+}

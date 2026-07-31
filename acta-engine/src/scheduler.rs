@@ -992,6 +992,14 @@ where
         }
         let projection = acta_store::replay_checked(self.session, self.store, &parent)
             .map_err(|error| super::EngineError::System(error.to_string()))?;
+        if strategy == Strategy::Union
+            && block == BlockType::Evidence
+            && projection.pending_tests.len() != 1
+        {
+            return Err(super::EngineError::InvalidPipelineGraph(
+                "Evidence union requires exactly one pending Test at the fan-out position".into(),
+            ));
+        }
         let context = render_trace_budgeted(
             self.store,
             &projection,
@@ -2069,6 +2077,33 @@ where
                 _ => true,
             };
             let actum = if invalidated.contains(&source.id) && stochastic {
+                let configured_identity = self.producer.producer_identity();
+                let configured_sampling = self.producer.sampling_parameters();
+                let producer_matches = if let Some(Artifact::Aggregate(aggregate)) =
+                    &source.artifact
+                {
+                    aggregate.siblings.iter().all(|id| {
+                        self.store.get(id).is_some_and(|sibling| {
+                            sibling.metadata.producer == self.producer.producer_kind()
+                                && sibling.metadata.model.as_deref()
+                                    == Some(configured_identity.as_str())
+                                && sibling.metadata.sampling.as_deref()
+                                    == Some(configured_sampling.as_str())
+                        })
+                    })
+                } else {
+                    source.metadata.producer == self.producer.producer_kind()
+                        && source.metadata.model.as_deref() == Some(configured_identity.as_str())
+                        && source.metadata.sampling.as_deref() == Some(configured_sampling.as_str())
+                };
+                if !producer_matches {
+                    return Err(super::EngineError::ProducerUnavailable(format!(
+                        "actum {} requires {:?} model={:?} sampling={:?}; configured producer is {:?} model={} sampling={}",
+                        source.id, source.metadata.producer, source.metadata.model,
+                        source.metadata.sampling, self.producer.producer_kind(),
+                        configured_identity, configured_sampling,
+                    )));
+                }
                 let block = source.block().ok_or_else(|| {
                     super::EngineError::System(format!(
                         "invalidated actum {} has no block",

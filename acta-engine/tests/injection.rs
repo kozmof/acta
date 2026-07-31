@@ -236,3 +236,35 @@ async fn ablation_removes_injection_that_references_the_target() {
     assert_eq!(session.branches["main"], original_tip);
     assert_eq!(session.branches["without-claim"], thought);
 }
+
+#[tokio::test]
+async fn visibility_ablation_refuses_to_replace_a_human_with_the_configured_model() {
+    let producer = Arc::new(ThoughtClaimProducer);
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![PipelineNode::Block(BlockType::Thought)],
+        budget: budget(),
+        max_retries: 0,
+    };
+    Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .run("main", &pipeline)
+        .await
+        .unwrap();
+    let thought = session.branches["main"].clone();
+    let raw = serde_json::to_string(&Artifact::Decision(Decision {
+        question: "q".into(),
+        choice: "human choice".into(),
+        rationale: "human rationale".into(),
+        resolves: vec![],
+        route: Route::Continue,
+    }))
+    .unwrap();
+    let human = inject_human(&mut store, &mut session, "main", BlockType::Decision, &raw).unwrap();
+    let error = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_visibility_ablation(&human.id, &thought, "without-thought", &budget(), 0)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, EngineError::ProducerUnavailable(_)));
+}

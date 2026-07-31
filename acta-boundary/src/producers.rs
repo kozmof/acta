@@ -117,14 +117,23 @@ fn union_pair(left: Artifact, right: &Artifact) -> Result<Artifact, ProduceError
             a.scope = joined(a.scope, &b.scope);
             Ok(Artifact::Assumption(a))
         }
-        (Artifact::Evidence(mut a), Artifact::Evidence(b))
-            if a.test == b.test && a.outcome == b.outcome =>
-        {
+        (Artifact::Evidence(mut a), Artifact::Evidence(b)) if a.test == b.test => {
             a.observation = joined(a.observation, &b.observation);
             a.source = joined(a.source, &b.source);
+            a.outcome = union_outcome(&a.outcome, &b.outcome);
             Ok(Artifact::Evidence(a))
         }
         _ => Err(incompatible()),
+    }
+}
+
+// Conservative evidence pooling: failure dominates uncertainty, which dominates success.
+fn union_outcome(left: &acta_core::Outcome, right: &acta_core::Outcome) -> acta_core::Outcome {
+    use acta_core::Outcome;
+    match (left, right) {
+        (Outcome::Fail, _) | (_, Outcome::Fail) => Outcome::Fail,
+        (Outcome::Inconclusive, _) | (_, Outcome::Inconclusive) => Outcome::Inconclusive,
+        (Outcome::Pass, Outcome::Pass) => Outcome::Pass,
     }
 }
 

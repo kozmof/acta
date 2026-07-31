@@ -732,3 +732,78 @@ fn replay_rejects_missing_supersedes_target() {
     let error = replay_checked(&session, &view, &tip).unwrap_err();
     assert!(matches!(error, ReplayError::Integrity(message) if message.contains(&missing.0)));
 }
+
+#[test]
+fn actum_branch_performance_compares_presence_with_sibling_outcomes() {
+    let mut store = MemoryStore::new();
+    let mut shared = claim(ActId::root(), "shared");
+    append_fixture(&mut store, &mut shared);
+    let mut successful = Actum::success(
+        shared.id.clone(),
+        "output".into(),
+        Artifact::Output(Output {
+            deliverable: "done".into(),
+            grounds: vec![],
+        }),
+        None,
+        Metadata::default(),
+        2,
+    );
+    append_fixture(&mut store, &mut successful);
+    let mut sibling = claim(ActId::root(), "sibling");
+    append_fixture(&mut store, &mut sibling);
+    let report = evaluate_actum_branch_performance(
+        &store,
+        store.root_projection(),
+        &BTreeMap::from([
+            ("successful".into(), successful.id),
+            ("sibling".into(), sibling.id),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(report[&shared.id].wins, 1);
+    assert_eq!(report[&shared.id].losses, 0);
+    assert_eq!(report[&shared.id].containing_branches, 1);
+    assert_eq!(report[&shared.id].sibling_branches, 1);
+}
+
+#[test]
+fn commuting_evidence_that_consumes_the_same_pending_test_conflicts() {
+    let claim = claim(ActId::root(), "target");
+    let mut base = apply_actum(&Projection::default(), &claim).unwrap();
+    let test = Actum::success(
+        claim.id.clone(),
+        "test".into(),
+        Artifact::Test(Test {
+            target: claim.id,
+            procedure: "check".into(),
+            pass_condition: "yes".into(),
+        }),
+        None,
+        Metadata::default(),
+        2,
+    );
+    base = apply_actum(&base, &test).unwrap();
+    let evidence = |outcome| {
+        Actum::success(
+            test.id.clone(),
+            format!("{outcome:?}"),
+            Artifact::Evidence(Evidence {
+                test: test.id.clone(),
+                observation: "observed".into(),
+                source: "source".into(),
+                outcome,
+            }),
+            None,
+            Metadata::default(),
+            3,
+        )
+    };
+    let conflicts = merge_conflicts(
+        &base,
+        &[evidence(Outcome::Pass)],
+        &[evidence(Outcome::Fail)],
+    );
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].left_block, BlockType::Evidence);
+}

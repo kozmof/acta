@@ -115,9 +115,6 @@ pub fn merge_conflicts(base: &Projection, left: &[Actum], right: &[Actum]) -> Ve
             let Some(right_block) = right_actum.block() else {
                 continue;
             };
-            if left_block.commutes() && right_block.commutes() {
-                continue;
-            }
             if left_actum.supersedes.is_some() || right_actum.supersedes.is_some() {
                 conflicts.push(MergeConflict {
                     left: left_actum.id.clone(),
@@ -127,21 +124,25 @@ pub fn merge_conflicts(base: &Projection, left: &[Actum], right: &[Actum]) -> Ve
                 });
                 continue;
             }
-            let lr = apply_actum(
-                &apply_actum(base, left_actum).expect("revision handled above"),
-                right_actum,
-            )
-            .expect("revision handled above");
-            let rl = apply_actum(
-                &apply_actum(base, right_actum).expect("revision handled above"),
-                left_actum,
-            )
-            .expect("revision handled above");
+            let left_first = applicable(base, left_actum);
+            let right_first = applicable(base, right_actum);
+            let left_projection = apply_actum(base, left_actum).expect("revision handled above");
+            let right_projection = apply_actum(base, right_actum).expect("revision handled above");
+            let right_after_left = applicable(&left_projection, right_actum);
+            let left_after_right = applicable(&right_projection, left_actum);
+            let lr = apply_actum(&left_projection, right_actum).expect("revision handled above");
+            let rl = apply_actum(&right_projection, left_actum).expect("revision handled above");
             let overlaps = left_actum
                 .references
                 .iter()
                 .any(|id| right_actum.references.contains(id));
-            if overlaps || lr != rl {
+            if !left_first
+                || !right_first
+                || !right_after_left
+                || !left_after_right
+                || overlaps
+                || lr != rl
+            {
                 conflicts.push(MergeConflict {
                     left: left_actum.id.clone(),
                     right: right_actum.id.clone(),
@@ -152,6 +153,30 @@ pub fn merge_conflicts(base: &Projection, left: &[Actum], right: &[Actum]) -> Ve
         }
     }
     conflicts
+}
+
+/// Projection-level preconditions used by conflict analysis.
+fn applicable(projection: &Projection, actum: &Actum) -> bool {
+    let Some(artifact) = &actum.artifact else {
+        return true;
+    };
+    match artifact.delegated() {
+        acta_core::Artifact::Critique(value) => projection.contains_active(&value.target),
+        acta_core::Artifact::CounterExample(value) => {
+            projection.active.claims.contains_key(&value.target)
+                || projection.active.hypotheses.contains_key(&value.target)
+        }
+        acta_core::Artifact::Test(value) => {
+            projection.active.claims.contains_key(&value.target)
+                || projection.active.hypotheses.contains_key(&value.target)
+        }
+        acta_core::Artifact::Evidence(value) => projection.pending_tests.contains_key(&value.test),
+        acta_core::Artifact::Decision(value) => value
+            .resolves
+            .iter()
+            .all(|id| projection.contains_active(id)),
+        _ => true,
+    }
 }
 
 /// Validate and commit a commuting suffix on top of another branch tip.
