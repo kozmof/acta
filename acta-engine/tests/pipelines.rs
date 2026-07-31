@@ -56,7 +56,7 @@ impl ContextProducer {
             }),
             BlockType::CounterExample => Artifact::CounterExample(CounterExample {
                 target: Self::target(context, &[BlockType::Claim, BlockType::Hypothesis])?,
-                case: "case".into(),
+                case: ConcreteCase { instance: "case".into(), contradiction: "contradicts target".into() },
             }),
             BlockType::Test => Artifact::Test(Test {
                 target: Self::target(context, &[BlockType::Claim, BlockType::Hypothesis])?,
@@ -66,7 +66,7 @@ impl ContextProducer {
             BlockType::Evidence => Artifact::Evidence(Evidence {
                 test: Self::target(context, &[BlockType::Test])?,
                 observation: "signal".into(),
-                source: "fixture".into(),
+                source: vec![EvidenceSource::Dataset { name: "fixture".into() }],
                 outcome: match self.evidence_outcome {
                     Outcome::Fail | Outcome::Inconclusive
                         if self.evidence_calls.fetch_add(1, Ordering::SeqCst) > 0 =>
@@ -542,10 +542,45 @@ fn default_ranker_ignores_content_fields() {
 struct ToolRecordingProducer;
 #[async_trait]
 impl StringPropose for ToolRecordingProducer {
-    async fn propose_str(&self, _: &str, _: Option<usize>) -> Result<String, ProduceError> {
-        serde_json::to_string(&Artifact::Thought(Thought {
-            text: "tool-backed".into(),
-        }))
+    async fn propose_str(&self, prompt: &str, _: Option<usize>) -> Result<String, ProduceError> {
+        let context: Context =
+            serde_json::from_str(prompt).map_err(|error| ProduceError::Other(error.to_string()))?;
+        let artifact = match context.move_.block {
+            BlockType::Thought => Artifact::Thought(Thought {
+                text: "calculate a fact".into(),
+            }),
+            BlockType::Claim => Artifact::Claim(Claim {
+                statement: "six times seven is forty-two".into(),
+                refuted_by: "calculator returns another value".into(),
+            }),
+            BlockType::Test => Artifact::Test(Test {
+                target: context
+                    .material
+                    .iter()
+                    .find(|item| item.role == ExhibitRole::TargetCandidate)
+                    .unwrap()
+                    .id
+                    .clone(),
+                procedure: "calculate 6 * 7".into(),
+                pass_condition: "result equals 42".into(),
+            }),
+            BlockType::Evidence => Artifact::Evidence(Evidence {
+                test: context
+                    .material
+                    .iter()
+                    .find(|item| item.role == ExhibitRole::TargetCandidate)
+                    .unwrap()
+                    .id
+                    .clone(),
+                observation: "calculator returned 42".into(),
+                source: vec![EvidenceSource::ToolCall {
+                    id: "call-1".into(),
+                }],
+                outcome: Outcome::Pass,
+            }),
+            other => return Err(ProduceError::Other(format!("unexpected block {other:?}"))),
+        };
+        serde_json::to_string(&artifact)
         .map_err(|error| ProduceError::Other(error.to_string()))
     }
     async fn propose_with_metadata(
@@ -553,14 +588,17 @@ impl StringPropose for ToolRecordingProducer {
         prompt: &str,
         sample: Option<usize>,
     ) -> Result<StringProposal, ProduceError> {
+        let context: Context =
+            serde_json::from_str(prompt).map_err(|error| ProduceError::Other(error.to_string()))?;
         Ok(StringProposal {
             raw: self.propose_str(prompt, sample).await?,
             cost_micros: 37,
-            tool_calls: vec![ToolCall {
+            tool_calls: if matches!(context.move_.block, BlockType::Thought | BlockType::Evidence) { vec![ToolCall {
+                id: "call-1".into(),
                 name: "calculator".into(),
                 input: "6 * 7".into(),
                 pinned_result: "42".into(),
-            }],
+            }] } else { vec![] },
         })
     }
 }
@@ -572,7 +610,18 @@ async fn producer_tool_calls_are_pinned_in_the_actum() {
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
     let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::Block(BlockType::Thought)],
+        nodes: vec![
+            PipelineNode::InjectedBlock {
+                block: BlockType::Thought,
+                raw: serde_json::to_string(&Artifact::Thought(Thought {
+                    text: "calculate a fact".into(),
+                }))
+                .unwrap(),
+            },
+            PipelineNode::Block(BlockType::Claim),
+            PipelineNode::Block(BlockType::Test),
+            PipelineNode::Block(BlockType::Evidence),
+        ],
         budget: budget(),
         max_retries: 0,
     };
@@ -583,11 +632,16 @@ async fn producer_tool_calls_are_pinned_in_the_actum() {
     let actum = store.get(&report.tip).unwrap();
     assert_eq!(actum.metadata.tool_calls.len(), 1);
     assert_eq!(actum.metadata.cost_micros, 37);
-    assert_eq!(report.cost_micros, 37);
+    assert_eq!(report.cost_micros, 111);
     assert_eq!(actum.metadata.tool_calls[0].pinned_result, "42");
     assert_eq!(
         actum.input_hash,
-        input_hash(BlockType::Thought, session.root(), &actum.metadata).unwrap()
+        input_hash(
+            BlockType::Evidence,
+            &project(&store, session.root(), &actum.parent).unwrap(),
+            &actum.metadata,
+        )
+        .unwrap()
     );
 }
 

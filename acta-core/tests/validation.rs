@@ -118,6 +118,107 @@ fn rejects_wrong_target_type_and_empty_content() {
 }
 
 #[test]
+fn counterexample_requires_a_concrete_instance_and_contradiction() {
+    let target = id("claim");
+    let view = View {
+        blocks: BTreeMap::from([(target.clone(), BlockType::Claim)]),
+        ..View::default()
+    };
+    let projection = apply(
+        &Projection::new("goal"),
+        &target,
+        &Artifact::Claim(Claim {
+            statement: "all swans are white".into(),
+            refuted_by: "a non-white swan".into(),
+        }),
+    );
+    let artifact = Artifact::CounterExample(CounterExample {
+        target: target.clone(),
+        case: ConcreteCase {
+            instance: "a photographed black swan".into(),
+            contradiction: " ".into(),
+        },
+    });
+    let error = validate(
+        &artifact,
+        BlockType::CounterExample,
+        &context(
+            BlockType::CounterExample,
+            vec![(target, BlockType::Claim)],
+        ),
+        &projection,
+        &view,
+        &ActId::root(),
+    )
+    .unwrap_err();
+    assert_eq!(error.field, "case.contradiction");
+}
+
+#[test]
+fn evidence_requires_typed_nonempty_unique_provenance() {
+    let test = id("test");
+    let view = View {
+        blocks: BTreeMap::from([(test.clone(), BlockType::Test)]),
+        ..View::default()
+    };
+    let mut projection = Projection::new("goal");
+    projection = apply(
+        &projection,
+        &id("claim"),
+        &Artifact::Claim(Claim {
+            statement: "s".into(),
+            refuted_by: "r".into(),
+        }),
+    );
+    projection = apply(
+        &projection,
+        &test,
+        &Artifact::Test(Test {
+            target: id("claim"),
+            procedure: "p".into(),
+            pass_condition: "c".into(),
+        }),
+    );
+    let mut artifact = Artifact::Evidence(Evidence {
+        test: test.clone(),
+        observation: "o".into(),
+        source: vec![],
+        outcome: Outcome::Pass,
+    });
+    let ctx = context(BlockType::Evidence, vec![(test, BlockType::Test)]);
+    let error = validate(
+        &artifact,
+        BlockType::Evidence,
+        &ctx,
+        &projection,
+        &view,
+        &ActId::root(),
+    )
+    .unwrap_err();
+    assert_eq!(error.rule, "evidence.source");
+
+    if let Artifact::Evidence(evidence) = &mut artifact {
+        evidence.source = vec![
+            EvidenceSource::Dataset { name: "d".into() },
+            EvidenceSource::Dataset { name: "d".into() },
+        ];
+    }
+    assert_eq!(
+        validate(
+            &artifact,
+            BlockType::Evidence,
+            &ctx,
+            &projection,
+            &view,
+            &ActId::root(),
+        )
+        .unwrap_err()
+        .rule,
+        "evidence.source"
+    );
+}
+
+#[test]
 fn rejects_malformed_enum_and_tag() {
     let raw = r#"{"block":"evidence","payload":{"test":"x","observation":"o","source":"s","outcome":"maybe"}}"#;
     let error = parse_and_validate(

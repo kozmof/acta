@@ -58,7 +58,7 @@ fiber!(Critique {
 });
 fiber!(CounterExample {
     target: ActId,
-    case: String
+    case: ConcreteCase
 });
 fiber!(Test {
     target: ActId,
@@ -68,9 +68,23 @@ fiber!(Test {
 fiber!(Evidence {
     test: ActId,
     observation: String,
-    source: String,
+    source: Vec<EvidenceSource>,
     outcome: Outcome
 });
+
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+pub struct ConcreteCase {
+    pub instance: String,
+    pub contradiction: String,
+}
+
+#[derive(Clone, Debug, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum EvidenceSource {
+    ToolCall { id: String },
+    Url { url: String },
+    Dataset { name: String },
+}
 fiber!(Decision { question: String, choice: String, rationale: String, resolves: Vec<ActId>, route: Route });
 fiber!(Output { deliverable: String, grounds: Vec<ActId> });
 

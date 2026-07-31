@@ -310,10 +310,12 @@ Artifact =
   | Critique       { target: ActId⟨Claim ∨ Assumption ∨ Hypothesis⟩,
                      objection,
                      severity: Weakening | Fatal }            // Fatal is the scheduler's backtrack signal
-  | CounterExample { target: ActId⟨Claim ∨ Hypothesis⟩, case }// a concrete instance, not an argument
+  | CounterExample { target: ActId⟨Claim ∨ Hypothesis⟩,
+                     case: { instance, contradiction } }       // a concrete instance and how it refutes the target
   | Test           { target: ActId⟨Claim ∨ Hypothesis⟩,
                      procedure, pass_condition }
-  | Evidence       { test: ActId⟨Test⟩, observation, source,
+  | Evidence       { test: ActId⟨Test⟩, observation,
+                     source: [ToolCallId | URL | Dataset],
                      outcome: Pass | Fail | Inconclusive }    // the verdict — what the scheduler and apply dispatch on
   | Decision       { question, choice, rationale,
                      resolves: [ActId⟨Claim ∨ Hypothesis⟩],   // the targets it closes — apply needs these ids
@@ -791,13 +793,14 @@ One row per field. Layer: **R** = refs (referential integrity), **C** = control 
 | Critique | `objection` | T | render↓ (Decision) | non-empty | — |
 | Critique | `severity` | C | apply, sched | ∈ {Weakening, Fatal} | Fatal: move target to `closed.refuted`; sched: backtrack |
 | CounterExample | `target` | R | apply | resolves; BlockType ∈ {Claim, Hypothesis}; target in `active` | move target to `closed.refuted` |
-| CounterExample | `case` | T | render↓, eval | non-empty; concrete instance | — |
+| CounterExample | `case.instance` | T | render↓, eval | non-empty concrete instance | — |
+| CounterExample | `case.contradiction` | T | render↓, eval | non-empty explanation of how the instance contradicts the target | — |
 | Test | `target` | R | apply, render↓ (Evidence) | resolves; BlockType ∈ {Claim, Hypothesis} | register pending test linked to target |
 | Test | `procedure` | T | render↓ (Evidence execution) | non-empty | — |
 | Test | `pass_condition` | T | render↓, eval (outcome audit) | non-empty | — |
 | Evidence | `test` | R | apply | resolves; BlockType = Test; test pending | link observation to test |
 | Evidence | `observation` | T | render↓ (Decision) | non-empty | insert into evidence index |
-| Evidence | `source` | T | eval (provenance audit) | required (tool-call id / URL / dataset) | — |
+| Evidence | `source` | T | eval (provenance audit) | non-empty, unique typed tool-call id / URL / dataset references; cited tool calls must be pinned and every pinned successful tool call must be cited | — |
 | Evidence | `outcome` | C | apply, sched | ∈ {Pass, Fail, Inconclusive} | Fail: move test to `closed.failed_tests`; sched: backtrack |
 | Decision | `question` | T | render↓, eval | non-empty | — |
 | Decision | `choice` | T | render↓ (Output) | non-empty | commit choice |

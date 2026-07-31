@@ -66,6 +66,7 @@ pub struct InputIdentity {
 }
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub struct ToolCall {
+    pub id: String,
     pub name: String,
     pub input: String,
     pub pinned_result: String,

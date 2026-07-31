@@ -68,6 +68,7 @@ impl Propose for AlwaysFails {
             message: "provider offline".into(),
             cost_micros: 9,
             tool_calls: vec![ToolCall {
+                id: "call-1".into(),
                 name: "lookup".into(),
                 input: "question".into(),
                 pinned_result: "partial result".into(),
@@ -223,11 +224,7 @@ impl acta_boundary::StringPropose for PrefetchFailureThenSuccess {
                 }))
                 .unwrap(),
                 cost_micros: 17,
-                tool_calls: vec![ToolCall {
-                    name: "lookup".into(),
-                    input: "key".into(),
-                    pinned_result: "value".into(),
-                }],
+                tool_calls: vec![],
             }),
             block => Err(ProduceError::Other(format!("unexpected block {block:?}"))),
         }
@@ -271,7 +268,7 @@ async fn graph_records_every_prefetched_result_before_returning_an_error() {
         .unwrap();
     assert_eq!(success.block(), Some(BlockType::Assumption));
     assert_eq!(success.metadata.cost_micros, 17);
-    assert_eq!(success.metadata.tool_calls[0].pinned_result, "value");
+    assert!(success.metadata.tool_calls.is_empty());
     assert_eq!(session.branches["main-b-success"], success.id);
 }
 

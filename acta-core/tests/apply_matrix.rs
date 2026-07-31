@@ -64,7 +64,7 @@ fn appendix_a_structural_effects_are_exhaustive() {
         &id("counter"),
         &Artifact::CounterExample(CounterExample {
             target: claim_id.clone(),
-            case: "case".into(),
+            case: ConcreteCase { instance: "case".into(), contradiction: "contradicts target".into() },
         }),
     );
     assert!(refuted.closed.refuted.contains(&claim_id));
@@ -88,7 +88,7 @@ fn appendix_a_structural_effects_are_exhaustive() {
         &Artifact::Evidence(Evidence {
             test: test_id.clone(),
             observation: "o".into(),
-            source: "s".into(),
+            source: vec![EvidenceSource::Dataset { name: "s".into() }],
             outcome: Outcome::Fail,
         }),
     );

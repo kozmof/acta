@@ -25,7 +25,7 @@ fn every_fiber_round_trips() {
         }),
         Artifact::CounterExample(CounterExample {
             target: id.clone(),
-            case: "c".into(),
+            case: ConcreteCase { instance: "c".into(), contradiction: "contradicts target".into() },
         }),
         Artifact::Test(Test {
             target: id.clone(),
@@ -35,7 +35,7 @@ fn every_fiber_round_trips() {
         Artifact::Evidence(Evidence {
             test: id.clone(),
             observation: "o".into(),
-            source: "s".into(),
+            source: vec![EvidenceSource::Dataset { name: "s".into() }],
             outcome: Outcome::Pass,
         }),
         Artifact::Decision(Decision {

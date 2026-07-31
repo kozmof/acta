@@ -152,7 +152,8 @@ pub fn validate<V: ValidationView>(
             if !p.contains_active(&x.target) {
                 return Err(Reject::new("ref.active", "target", "target is not active"));
             }
-            present("case", &x.case)?;
+            present("case.instance", &x.case.instance)?;
+            present("case.contradiction", &x.case.contradiction)?;
         }
         Artifact::Test(x) => {
             integrity(
@@ -173,7 +174,29 @@ pub fn validate<V: ValidationView>(
                 return Err(Reject::new("ref.pending", "test", "test is not pending"));
             }
             present("observation", &x.observation)?;
-            present("source", &x.source)?;
+            if x.source.is_empty() {
+                return Err(Reject::new(
+                    "evidence.source",
+                    "source",
+                    "must contain at least one provenance reference",
+                ));
+            }
+            let mut unique = BTreeSet::new();
+            for source in &x.source {
+                let value = match source {
+                    EvidenceSource::ToolCall { id } => id,
+                    EvidenceSource::Url { url } => url,
+                    EvidenceSource::Dataset { name } => name,
+                };
+                present("source", value)?;
+                if !unique.insert(source) {
+                    return Err(Reject::new(
+                        "evidence.source",
+                        "source",
+                        "provenance references must be distinct",
+                    ));
+                }
+            }
         }
         Artifact::Decision(x) => {
             present("question", &x.question)?;

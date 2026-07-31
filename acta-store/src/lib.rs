@@ -54,6 +54,8 @@ pub enum StoreError {
     UnknownPosition(ActId),
     #[error("proposal input hash does not match its recorded projection/context identity")]
     InputHashMismatch,
+    #[error("artifact/tool provenance mismatch: {0}")]
+    Provenance(String),
 }
 pub trait ActaStore: TraceView + ValidationView {
     fn append(&mut self, actum: Actum) -> Result<(), StoreError>;
@@ -182,8 +184,74 @@ impl MemoryStore {
                 self,
                 &actum.parent,
             )?;
+            self.validate_tool_provenance(actum, artifact)?;
         }
         self.validate_supersedes(actum)
+    }
+    fn validate_tool_provenance(
+        &self,
+        actum: &Actum,
+        artifact: &Artifact,
+    ) -> Result<(), StoreError> {
+        let own = actum
+            .metadata
+            .tool_calls
+            .iter()
+            .map(|call| call.id.as_str())
+            .collect::<BTreeSet<_>>();
+        if own.len() != actum.metadata.tool_calls.len()
+            || actum.metadata.tool_calls.iter().any(|call| {
+                call.id.trim().is_empty()
+                    || call.name.trim().is_empty()
+                    || call.pinned_result.trim().is_empty()
+            })
+        {
+            return Err(StoreError::Provenance(
+                "tool-call ids must be unique and all fields must be non-empty".into(),
+            ));
+        }
+
+        let Artifact::Evidence(evidence) = artifact.delegated() else {
+            if own.is_empty() {
+                return Ok(());
+            }
+            return Err(StoreError::Provenance(
+                "successful tool effects require an Evidence artifact".into(),
+            ));
+        };
+        let cited = evidence
+            .source
+            .iter()
+            .filter_map(|source| match source {
+                EvidenceSource::ToolCall { id } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let mut available = own.clone();
+        if let Artifact::Aggregate(aggregate) = artifact {
+            for sibling in &aggregate.siblings {
+                if let Some(sibling) = self.acta.get(sibling) {
+                    available.extend(
+                        sibling
+                            .metadata
+                            .tool_calls
+                            .iter()
+                            .map(|call| call.id.as_str()),
+                    );
+                }
+            }
+        }
+        if !cited.is_subset(&available) {
+            return Err(StoreError::Provenance(
+                "Evidence cites an unpinned tool-call id".into(),
+            ));
+        }
+        if !own.is_subset(&cited) {
+            return Err(StoreError::Provenance(
+                "every pinned tool call must be cited by Evidence.source".into(),
+            ));
+        }
+        Ok(())
     }
     fn verify_input_identity(
         &self,

@@ -119,7 +119,9 @@ fn union_pair(left: Artifact, right: &Artifact) -> Result<Artifact, ProduceError
         }
         (Artifact::Evidence(mut a), Artifact::Evidence(b)) if a.test == b.test => {
             a.observation = joined(a.observation, &b.observation);
-            a.source = joined(a.source, &b.source);
+            a.source.extend(b.source.iter().cloned());
+            a.source.sort();
+            a.source.dedup();
             a.outcome = union_outcome(&a.outcome, &b.outcome);
             Ok(Artifact::Evidence(a))
         }

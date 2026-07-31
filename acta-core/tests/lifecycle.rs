@@ -88,7 +88,7 @@ fn test_lifecycle_all_outcomes() {
             &Artifact::Evidence(Evidence {
                 test: test.clone(),
                 observation: "observed".into(),
-                source: "fixture".into(),
+                source: vec![EvidenceSource::Dataset { name: "fixture".into() }],
                 outcome: outcome.clone(),
             }),
         );
@@ -127,7 +127,7 @@ fn terminal_test_outcome_clears_prior_inconclusive_marker() {
                 &Artifact::Evidence(Evidence {
                     test: test.clone(),
                     observation: "observed".into(),
-                    source: "fixture".into(),
+                    source: vec![EvidenceSource::Dataset { name: "fixture".into() }],
                     outcome,
                 }),
             );
@@ -300,7 +300,7 @@ fn aggregate_preserves_inconclusive_pipeline_control() {
         result: Box::new(Artifact::Evidence(Evidence {
             test: test.clone(),
             observation: "unknown".into(),
-            source: "tool".into(),
+            source: vec![EvidenceSource::Dataset { name: "tool".into() }],
             outcome: Outcome::Inconclusive,
         })),
         siblings: vec![sibling.clone()],

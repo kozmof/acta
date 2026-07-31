@@ -41,7 +41,7 @@ fn valid_walk(choices: &[u8]) -> Vec<(ActId, Artifact)> {
             (5, _, Some(test)) => Artifact::Evidence(Evidence {
                 test,
                 observation: "signal".into(),
-                source: "fixture".into(),
+                source: vec![EvidenceSource::Dataset { name: "fixture".into() }],
                 outcome: Outcome::Pass,
             }),
             (6, Some(target), _) => Artifact::Decision(Decision {

@@ -74,7 +74,7 @@ fn deterministic_union_combines_all_evidence_content() {
         Artifact::Evidence(Evidence {
             test: test.clone(),
             observation: observation.into(),
-            source: source.into(),
+            source: vec![EvidenceSource::Dataset { name: source.into() }],
             outcome: Outcome::Pass,
         })
     };
@@ -91,8 +91,12 @@ fn deterministic_union_combines_all_evidence_content() {
     };
     assert!(result.observation.contains("one"));
     assert!(result.observation.contains("two"));
-    assert!(result.source.contains("source-a"));
-    assert!(result.source.contains("source-b"));
+    assert!(result.source.contains(&EvidenceSource::Dataset {
+        name: "source-a".into()
+    }));
+    assert!(result.source.contains(&EvidenceSource::Dataset {
+        name: "source-b".into()
+    }));
 }
 
 #[test]
@@ -273,7 +277,7 @@ fn evidence_union_pools_differing_outcomes_conservatively() {
             Artifact::Evidence(Evidence {
                 test: test.clone(),
                 observation: id.into(),
-                source: id.into(),
+                source: vec![EvidenceSource::Dataset { name: id.into() }],
                 outcome,
             }),
         )
