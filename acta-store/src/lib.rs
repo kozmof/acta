@@ -203,6 +203,7 @@ impl MemoryStore {
             || actum.metadata.tool_calls.iter().any(|call| {
                 call.id.trim().is_empty()
                     || call.name.trim().is_empty()
+                    || call.input.trim().is_empty()
                     || call.pinned_result.trim().is_empty()
             })
         {

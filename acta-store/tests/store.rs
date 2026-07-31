@@ -230,14 +230,23 @@ fn store_reconstructs_recorded_visibility_for_ref_closure() {
     );
     append_fixture(&mut store, &mut second);
     let projection = project(&store, &Projection::new("goal"), &second.id).unwrap();
-    let context = acta_boundary::render_active_budgeted(&projection, BlockType::Critique, 1);
+    let unbounded = acta_boundary::render_active_budgeted(&projection, BlockType::Critique, 0);
+    let token_budget = unbounded
+        .material
+        .iter()
+        .map(|item| item.content.len())
+        .min()
+        .unwrap()
+        .div_ceil(4) as u64;
+    let context =
+        acta_boundary::render_active_budgeted(&projection, BlockType::Critique, token_budget);
     assert_eq!(context.material.len(), 1);
     let hidden = [first.id.clone(), second.id.clone()]
         .into_iter()
         .find(|id| !context.material.iter().any(|item| &item.id == id))
         .unwrap();
     let metadata = Metadata {
-        token_budget: Some(1),
+        token_budget: Some(token_budget),
         ..Metadata::default()
     };
     let mut critique = Actum::success(
@@ -405,5 +414,32 @@ fn store_requires_and_verifies_every_live_input_identity() {
     assert!(matches!(
         MemoryStore::new().append(actum),
         Err(StoreError::InputHashMismatch)
+    ));
+}
+
+#[test]
+fn store_rejects_pinned_tool_call_with_empty_input() {
+    let mut store = MemoryStore::new();
+    let mut metadata = Metadata::default();
+    metadata.tool_calls.push(ToolCall {
+        id: "call-1".into(),
+        name: "calculator".into(),
+        input: "".into(),
+        pinned_result: "42".into(),
+    });
+    let mut actum = Actum::success(
+        ActId::root(),
+        "empty-tool-input".into(),
+        Artifact::Thought(Thought {
+            text: "note".into(),
+        }),
+        None,
+        metadata,
+        51,
+    );
+    prepare_fixture(&store, &mut actum);
+    assert!(matches!(
+        store.append(actum),
+        Err(StoreError::Provenance(_))
     ));
 }

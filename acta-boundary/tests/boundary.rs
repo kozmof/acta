@@ -107,10 +107,14 @@ fn budgeted_render_limits_material_and_preserves_target_priority() {
         refuted_by: "counter".into(),
     });
     let p = apply(&Projection::new("goal"), &target, &claim);
-    let context = render_active_budgeted(&p, BlockType::Critique, 4);
+    let required = serde_json::to_string(&claim).unwrap().len().div_ceil(4) as u64;
+    let context = render_active_budgeted(&p, BlockType::Critique, required);
     assert_eq!(context.material.len(), 1);
     assert_eq!(context.material[0].id, target);
-    assert!(context.material[0].content.len() <= 16);
+    assert_eq!(
+        serde_json::from_str::<Artifact>(&context.material[0].content).unwrap(),
+        claim
+    );
 }
 
 #[test]
@@ -206,11 +210,7 @@ fn budgeted_render_is_unicode_safe() {
         &artifact,
     );
     let context = render_active_budgeted(&projection, BlockType::Critique, 1);
-    assert_eq!(context.material.len(), 1);
-    assert!(context.material[0]
-        .content
-        .is_char_boundary(context.material[0].content.len()));
-    assert!(context.material[0].content.len() <= 4);
+    assert!(context.material.is_empty());
 }
 
 #[test]
@@ -294,4 +294,13 @@ fn evidence_union_pools_differing_outcomes_conservatively() {
         panic!("evidence")
     };
     assert_eq!(result.outcome, Outcome::Fail);
+}
+
+#[test]
+fn token_pricing_uses_reported_input_and_output_usage() {
+    let pricing = TokenPricing {
+        input_micros_per_million: 2_000_000,
+        output_micros_per_million: 6_000_000,
+    };
+    assert_eq!(pricing.cost_micros(3, 5), 36);
 }

@@ -1,4 +1,4 @@
-use acta_boundary::{OpenAiCompatibleBackend, StandardLlmBlocks};
+use acta_boundary::{OpenAiCompatibleBackend, StandardLlmBlocks, TokenPricing};
 use acta_core::*;
 use acta_engine::{Budget, ExecutablePipeline, InMemoryProposeCache, PipelineNode, Scheduler};
 use acta_store::{ActaStore, JsonlStore, Session};
@@ -6,7 +6,7 @@ use serde::Deserialize;
 use std::{env, fs, sync::Arc, time::Duration};
 
 fn usage() -> ! {
-    eprintln!("usage:\n  acta heads <jsonl> <session.json>\n  acta fold <jsonl> <session.json> [tip]\n  acta ablate <jsonl> <session.json> <target> [tip]\n  acta visibility-ablate <jsonl> <session.json> <tip> <target> <new-branch>\n  acta diff <jsonl> <session.json> <from> <to>\n  acta branch <session.json> <name> <position>\n  acta pivotality <jsonl> <session.json> <id>\n  acta run <jsonl> <session.json> <pipeline.json> [branch]\n\nrun and visibility-ablate use ACTA_API_KEY, ACTA_MODEL, and ACTA_ENDPOINT");
+    eprintln!("usage:\n  acta heads <jsonl> <session.json>\n  acta fold <jsonl> <session.json> [tip]\n  acta ablate <jsonl> <session.json> <target> [tip]\n  acta visibility-ablate <jsonl> <session.json> <tip> <target> <new-branch>\n  acta diff <jsonl> <session.json> <from> <to>\n  acta branch <session.json> <name> <position>\n  acta pivotality <jsonl> <session.json> <id>\n  acta run <jsonl> <session.json> <pipeline.json> [branch]\n\nrun and visibility-ablate use ACTA_API_KEY, ACTA_MODEL, ACTA_ENDPOINT, and optional ACTA_INPUT_MICROS_PER_MILLION_TOKENS / ACTA_OUTPUT_MICROS_PER_MILLION_TOKENS");
     std::process::exit(2)
 }
 
@@ -39,10 +39,18 @@ fn producer() -> Result<StandardLlmBlocks<OpenAiCompatibleBackend>, Box<dyn std:
         .unwrap_or_else(|_| "https://api.openai.com/v1/chat/completions".into());
     let key = env::var("ACTA_API_KEY").map_err(|_| "ACTA_API_KEY is required")?;
     let model = env::var("ACTA_MODEL").map_err(|_| "ACTA_MODEL is required")?;
-    Ok(StandardLlmBlocks::new(
-        OpenAiCompatibleBackend::new(endpoint, key, model),
-        16_384,
-    ))
+    let input_rate = env::var("ACTA_INPUT_MICROS_PER_MILLION_TOKENS")
+        .unwrap_or_else(|_| "0".into())
+        .parse()?;
+    let output_rate = env::var("ACTA_OUTPUT_MICROS_PER_MILLION_TOKENS")
+        .unwrap_or_else(|_| "0".into())
+        .parse()?;
+    let backend =
+        OpenAiCompatibleBackend::new(endpoint, key, model).with_token_pricing(TokenPricing {
+            input_micros_per_million: input_rate,
+            output_micros_per_million: output_rate,
+        });
+    Ok(StandardLlmBlocks::new(backend, 16_384))
 }
 
 #[tokio::main(flavor = "current_thread")]
