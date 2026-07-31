@@ -132,6 +132,19 @@ pub fn apply_effective_actum(projection: &Projection, actum: &Actum) -> Projecti
     p
 }
 
+/// Record every envelope omitted by effective-trace normalization. This is
+/// separate from artifact application because a superseding actum may itself
+/// be superseded and therefore never reach `apply_effective_actum`.
+#[doc(hidden)]
+pub fn mark_superseded(
+    projection: &Projection,
+    superseded: impl IntoIterator<Item = ActId>,
+) -> Projection {
+    let mut p = projection.clone();
+    p.closed.get_mut().superseded.extend(superseded);
+    p
+}
+
 fn remove_artifact(p: &mut Projection, id: &ActId) {
     remove_commitment(p, id);
     p.active.get_mut().evidence.remove(id);

@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 
 fn append_fixture<S: ActaStore>(store: &mut S, actum: &mut Actum) {
     let projection = if let Some(old) = &actum.supersedes {
-        parent_path(store, &actum.parent)
+        let projection = parent_path(store, &actum.parent)
             .unwrap()
             .into_iter()
             .filter(|ancestor| &ancestor.id != old)
             .fold(store.root_projection().clone(), |projection, ancestor| {
                 apply_actum(&projection, ancestor).unwrap()
-            })
+            });
+        mark_superseded(&projection, [old.clone()])
     } else {
         project(store, store.root_projection(), &actum.parent).unwrap()
     };

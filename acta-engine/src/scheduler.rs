@@ -699,7 +699,6 @@ where
         let mut attempts = initial_retry_count;
         let final_attempt = initial_retry_count + max_retries;
         loop {
-            self.gate(budget)?;
             let projection = acta_store::replay_checked(self.session, self.store, &parent)
                 .map_err(|error| super::EngineError::System(error.to_string()))?;
             let context = render_trace_budgeted(
@@ -711,6 +710,11 @@ where
             )?;
             let prompt = encode(&context);
             let input_hash = self.input_hash(block, &projection, sample_index, &context);
+            let has_prefetched =
+                sample_index.is_none() && self.prefetched.contains_key(&input_hash);
+            if !has_prefetched {
+                self.gate(budget)?;
+            }
             let call_started = Instant::now();
             let mut call_cost = 0;
             let mut invoked = false;
@@ -1927,49 +1931,72 @@ where
             }
             self.prefetch_graph_blocks(&prefetch).await?;
 
+            let mut layer_error = None;
             for (graph_node, parent) in prepared {
                 let branch = format!("{branch_prefix}-{}", graph_node.id);
                 self.session.branch(&branch, parent.clone())?;
-                let actum = match graph_node.node {
-                    PipelineNode::Block(block) => {
-                        self.propose_one(parent, block, None, 0, max_retries, budget)
-                            .await?
-                    }
-                    PipelineNode::InjectedBlock { block, raw } => {
-                        self.inject_one(parent, block, &raw, budget)?
-                    }
-                    PipelineNode::FanOut {
-                        block,
-                        samples,
-                        strategy,
-                    } => {
-                        self.fan_out(parent, (block, samples, strategy), max_retries, budget)
-                            .await?
-                            .0
-                    }
-                    PipelineNode::FanOutPipeline {
-                        nodes,
-                        samples,
-                        strategy,
-                    } => {
-                        self.fan_out_pipeline(parent, nodes, samples, strategy, max_retries, budget)
-                            .await?
-                            .0
-                    }
-                    PipelineNode::SubPipeline(nodes) => {
-                        let pipeline = ExecutablePipeline {
+                let outcome: Result<Actum, super::EngineError> = async {
+                    Ok(match graph_node.node {
+                        PipelineNode::Block(block) => {
+                            self.propose_one(parent, block, None, 0, max_retries, budget)
+                                .await?
+                        }
+                        PipelineNode::InjectedBlock { block, raw } => {
+                            self.inject_one(parent, block, &raw, budget)?
+                        }
+                        PipelineNode::FanOut {
+                            block,
+                            samples,
+                            strategy,
+                        } => {
+                            self.fan_out(parent, (block, samples, strategy), max_retries, budget)
+                                .await?
+                                .0
+                        }
+                        PipelineNode::FanOutPipeline {
                             nodes,
-                            budget: budget.clone(),
-                            max_retries,
-                        };
-                        let composed = self.run_composed_step(parent, 0, &pipeline).await?;
-                        self.store.get(&composed.tip).cloned().ok_or_else(|| {
-                            super::EngineError::System("composed graph tip is missing".into())
-                        })?
+                            samples,
+                            strategy,
+                        } => {
+                            self.fan_out_pipeline(
+                                parent,
+                                nodes,
+                                samples,
+                                strategy,
+                                max_retries,
+                                budget,
+                            )
+                            .await?
+                            .0
+                        }
+                        PipelineNode::SubPipeline(nodes) => {
+                            let pipeline = ExecutablePipeline {
+                                nodes,
+                                budget: budget.clone(),
+                                max_retries,
+                            };
+                            let composed = self.run_composed_step(parent, 0, &pipeline).await?;
+                            self.store.get(&composed.tip).cloned().ok_or_else(|| {
+                                super::EngineError::System("composed graph tip is missing".into())
+                            })?
+                        }
+                    })
+                }
+                .await;
+                match outcome {
+                    Ok(actum) => {
+                        acta_store::advance_branch(self.session, &branch, &actum);
+                        tips.insert(graph_node.id, actum.id);
                     }
-                };
-                acta_store::advance_branch(self.session, &branch, &actum);
-                tips.insert(graph_node.id, actum.id);
+                    Err(error) => {
+                        if layer_error.is_none() {
+                            layer_error = Some(error);
+                        }
+                    }
+                }
+            }
+            if let Some(error) = layer_error {
+                return Err(error);
             }
         }
         Ok(GraphRunReport { branches: tips })

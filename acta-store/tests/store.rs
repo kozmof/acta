@@ -3,13 +3,14 @@ use acta_store::*;
 
 fn prepare_fixture<S: ActaStore>(store: &S, actum: &mut Actum) {
     let projection = if let Some(old) = &actum.supersedes {
-        parent_path(store, &actum.parent)
+        let projection = parent_path(store, &actum.parent)
             .unwrap()
             .into_iter()
             .filter(|ancestor| &ancestor.id != old)
             .fold(store.root_projection().clone(), |projection, ancestor| {
                 apply_actum(&projection, ancestor).unwrap()
-            })
+            });
+        mark_superseded(&projection, [old.clone()])
     } else {
         project(store, store.root_projection(), &actum.parent).unwrap()
     };
@@ -88,7 +89,7 @@ fn branches_refold_without_leaking() {
 }
 
 #[test]
-fn store_requires_same_fiber_ancestor_revisions() {
+fn store_allows_cross_fiber_ancestor_revisions() {
     let mut store = MemoryStore::new();
     let mut old = Actum::success(
         ActId::root(),
@@ -123,7 +124,7 @@ fn store_requires_same_fiber_ancestor_revisions() {
         append_fixture(&mut store, &mut revision);
     }
 
-    let mut wrong_block = Actum::success(
+    let mut cross_fiber = Actum::success(
         intermediate.id.clone(),
         "wrong-block".into(),
         Artifact::Assumption(Assumption {
@@ -134,11 +135,11 @@ fn store_requires_same_fiber_ancestor_revisions() {
         Metadata::default(),
         14,
     );
-    prepare_fixture(&store, &mut wrong_block);
-    assert!(matches!(
-        store.append(wrong_block),
-        Err(StoreError::SupersedesBlockMismatch { .. })
-    ));
+    prepare_fixture(&store, &mut cross_fiber);
+    store.append(cross_fiber.clone()).unwrap();
+    let projection = project(&store, store.root_projection(), &cross_fiber.id).unwrap();
+    assert!(projection.active.assumptions.contains_key(&cross_fiber.id));
+    assert!(projection.closed.superseded.contains(&old.id));
 
     let mut missing = Actum::success(
         ActId::root(),

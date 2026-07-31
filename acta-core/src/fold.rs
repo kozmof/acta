@@ -44,10 +44,11 @@ pub fn project<V: TraceView>(
         .iter()
         .filter_map(|actum| actum.supersedes.clone())
         .collect();
-    Ok(path
+    let projection = path
         .iter()
         .filter(|actum| !superseded.contains(&actum.id))
-        .fold(root.clone(), |p, a| apply_effective_actum(&p, a)))
+        .fold(root.clone(), |p, a| apply_effective_actum(&p, a));
+    Ok(mark_superseded(&projection, superseded))
 }
 pub fn project_at<V: TraceView>(
     view: &V,
@@ -60,10 +61,11 @@ pub fn project_at<V: TraceView>(
         .iter()
         .filter_map(|actum| actum.supersedes.clone())
         .collect();
-    Ok(prefix
+    let projection = prefix
         .into_iter()
         .filter(|actum| !superseded.contains(&actum.id))
-        .fold(root.clone(), |p, a| apply_effective_actum(&p, a)))
+        .fold(root.clone(), |p, a| apply_effective_actum(&p, a));
+    Ok(mark_superseded(&projection, superseded))
 }
 pub fn structural_cone<V: TraceView>(view: &V, all: &[ActId], target: &ActId) -> BTreeSet<ActId> {
     let mut cone = BTreeSet::from([target.clone()]);
@@ -90,12 +92,14 @@ pub fn project_ablated<V: TraceView>(
     let path = parent_path(view, tip)?;
     let superseded: BTreeSet<_> = path
         .iter()
+        .filter(|actum| !cone.contains(&actum.id))
         .filter_map(|actum| actum.supersedes.clone())
         .collect();
-    Ok(path
+    let projection = path
         .iter()
         .filter(|a| !cone.contains(&a.id) && !superseded.contains(&a.id))
-        .fold(root.clone(), |p, a| apply_effective_actum(&p, a)))
+        .fold(root.clone(), |p, a| apply_effective_actum(&p, a));
+    Ok(mark_superseded(&projection, superseded))
 }
 pub fn vote_winner(distribution: &BTreeMap<ActId, String>) -> Option<&str> {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();

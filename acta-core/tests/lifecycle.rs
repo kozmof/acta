@@ -179,6 +179,56 @@ fn supersedes_swaps_active_artifact() {
     assert!(p.closed.superseded.contains(&old.id));
 }
 
+#[test]
+fn chained_supersessions_retain_every_omitted_marker() {
+    struct Trace(BTreeMap<ActId, Actum>);
+    impl TraceView for Trace {
+        fn get(&self, id: &ActId) -> Option<&Actum> {
+            self.0.get(id)
+        }
+    }
+
+    let first = Actum::success(
+        ActId::root(),
+        "first".into(),
+        Artifact::Thought(Thought {
+            text: "first".into(),
+        }),
+        None,
+        Metadata::default(),
+        1,
+    );
+    let second = Actum::success(
+        first.id.clone(),
+        "second".into(),
+        Artifact::Thought(Thought {
+            text: "second".into(),
+        }),
+        Some(first.id.clone()),
+        Metadata::default(),
+        2,
+    );
+    let third = Actum::success(
+        second.id.clone(),
+        "third".into(),
+        Artifact::Thought(Thought {
+            text: "third".into(),
+        }),
+        Some(second.id.clone()),
+        Metadata::default(),
+        3,
+    );
+    let trace = Trace(BTreeMap::from([
+        (first.id.clone(), first.clone()),
+        (second.id.clone(), second.clone()),
+        (third.id.clone(), third.clone()),
+    ]));
+
+    let projection = project(&trace, &Projection::new("goal"), &third.id).unwrap();
+    assert!(projection.closed.superseded.contains(&first.id));
+    assert!(projection.closed.superseded.contains(&second.id));
+}
+
 proptest! {
     #[test]
     fn incremental_fold_equals_batch_fold(steps in prop::collection::vec(0u8..4, 0..50)) {

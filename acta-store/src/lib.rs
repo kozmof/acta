@@ -48,11 +48,6 @@ pub enum StoreError {
         superseded: ActId,
         revision_parent: ActId,
     },
-    #[error("revision block must match the superseded actum block: expected={expected:?}, actual={actual:?}")]
-    SupersedesBlockMismatch {
-        expected: BlockType,
-        actual: BlockType,
-    },
     #[error("store root cannot change after acta have been appended")]
     RootImmutable,
     #[error("unknown session position: {0}")]
@@ -216,12 +211,13 @@ impl MemoryStore {
             .filter_map(|ancestor| ancestor.supersedes.clone())
             .collect();
         superseded.extend(actum.supersedes.iter().cloned());
-        Ok(path
+        let projection = path
             .into_iter()
             .filter(|ancestor| !superseded.contains(&ancestor.id))
             .fold(self.root.clone(), |projection, ancestor| {
                 apply_effective_actum(&projection, ancestor)
-            }))
+            });
+        Ok(mark_superseded(&projection, superseded))
     }
     fn append_historical(&mut self, actum: Actum) -> Result<(), StoreError> {
         verify_actum(&actum)?;
@@ -244,16 +240,9 @@ impl MemoryStore {
         let Some(old_id) = &actum.supersedes else {
             return Ok(());
         };
-        let old = self
-            .acta
+        self.acta
             .get(old_id)
             .ok_or_else(|| StoreError::MissingSupersedes(old_id.clone()))?;
-        if actum.block_type() != old.block_type() {
-            return Err(StoreError::SupersedesBlockMismatch {
-                expected: old.block_type(),
-                actual: actum.block_type(),
-            });
-        }
         let mut cursor = actum.parent.clone();
         let mut found = false;
         while cursor != ActId::root() {

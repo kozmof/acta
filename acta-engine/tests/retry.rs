@@ -199,6 +199,82 @@ async fn fan_out_records_every_spawned_result_when_one_call_fails() {
     assert_eq!(session.branches["main"], ActId::root());
 }
 
+struct PrefetchFailureThenSuccess;
+
+#[async_trait]
+impl acta_boundary::StringPropose for PrefetchFailureThenSuccess {
+    async fn propose_str(&self, _: &str, _: Option<usize>) -> Result<String, ProduceError> {
+        unreachable!("metadata-aware path is used")
+    }
+
+    async fn propose_with_metadata(
+        &self,
+        prompt: &str,
+        _: Option<usize>,
+    ) -> Result<acta_boundary::StringProposal, ProduceError> {
+        let context: Context =
+            serde_json::from_str(prompt).map_err(|error| ProduceError::Other(error.to_string()))?;
+        match context.move_.block {
+            BlockType::Thought => Err(ProduceError::Other("first prefetched call failed".into())),
+            BlockType::Assumption => Ok(acta_boundary::StringProposal {
+                raw: serde_json::to_string(&Artifact::Assumption(Assumption {
+                    premise: "record me".into(),
+                    scope: "graph layer".into(),
+                }))
+                .unwrap(),
+                cost_micros: 17,
+                tool_calls: vec![ToolCall {
+                    name: "lookup".into(),
+                    input: "key".into(),
+                    pinned_result: "value".into(),
+                }],
+            }),
+            block => Err(ProduceError::Other(format!("unexpected block {block:?}"))),
+        }
+    }
+}
+
+#[tokio::test]
+async fn graph_records_every_prefetched_result_before_returning_an_error() {
+    use std::collections::BTreeSet;
+
+    let producer = Arc::new(PrefetchFailureThenSuccess);
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let graph = PipelineGraph {
+        nodes: vec![
+            PipelineGraphNode {
+                id: "a-failure".into(),
+                node: PipelineNode::Block(BlockType::Thought),
+                after: BTreeSet::new(),
+            },
+            PipelineGraphNode {
+                id: "b-success".into(),
+                node: PipelineNode::Block(BlockType::Assumption),
+                after: BTreeSet::new(),
+            },
+        ],
+    };
+    let budget = Budget::bounded(10, 0, Duration::from_secs(1)).unwrap();
+
+    let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_graph("main", &graph, &budget, 0)
+        .await;
+
+    assert!(matches!(result, Err(EngineError::Produce(_))));
+    assert_eq!(store.acta().count(), 2);
+    assert_eq!(session.acta.len(), 2);
+    let success = store
+        .acta()
+        .find(|actum| matches!(actum.execution, Execution::Success))
+        .unwrap();
+    assert_eq!(success.block(), Some(BlockType::Assumption));
+    assert_eq!(success.metadata.cost_micros, 17);
+    assert_eq!(success.metadata.tool_calls[0].pinned_result, "value");
+    assert_eq!(session.branches["main-b-success"], success.id);
+}
+
 struct PartialFanOutFailure {
     sample_zero_calls: AtomicUsize,
 }
