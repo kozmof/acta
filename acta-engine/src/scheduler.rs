@@ -420,6 +420,15 @@ pub struct GraphRunReport {
     pub branches: BTreeMap<String, ActId>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ControlDirective {
+    Continue,
+    Repeat,
+    Backtrack(ActId),
+    GoTo(ActId),
+    Halt,
+}
+
 #[derive(Clone, Debug)]
 pub struct VisibilityAblationRun {
     pub branch: String,
@@ -1510,14 +1519,33 @@ where
         Ok((aggregate_actum, analysis))
     }
 
+    fn control_directive(&self, actum: &Actum) -> ControlDirective {
+        match actum.artifact.as_ref().map(Artifact::delegated) {
+            Some(Artifact::Evidence(value)) if value.outcome == Outcome::Inconclusive => {
+                ControlDirective::Repeat
+            }
+            Some(Artifact::Critique(value)) if value.severity == Severity::Fatal => self
+                .store
+                .parent_of(&value.target)
+                .map(ControlDirective::Backtrack)
+                .unwrap_or(ControlDirective::Continue),
+            Some(Artifact::Evidence(value)) if value.outcome == Outcome::Fail => self
+                .store
+                .parent_of(&value.test)
+                .map(ControlDirective::Backtrack)
+                .unwrap_or(ControlDirective::Continue),
+            Some(Artifact::Decision(value)) => match &value.route {
+                Route::Continue => ControlDirective::Continue,
+                Route::GoTo(target) => ControlDirective::GoTo(target.clone()),
+                Route::Halt => ControlDirective::Halt,
+            },
+            _ => ControlDirective::Continue,
+        }
+    }
+
     fn backtrack_target(&self, actum: &Actum) -> Option<ActId> {
-        match actum.artifact.as_ref()?.delegated() {
-            Artifact::Critique(value) if value.severity == Severity::Fatal => {
-                self.store.parent_of(&value.target)
-            }
-            Artifact::Evidence(value) if value.outcome == Outcome::Fail => {
-                self.store.parent_of(&value.test)
-            }
+        match self.control_directive(actum) {
+            ControlDirective::Backtrack(target) => Some(target),
             _ => None,
         }
     }
@@ -1859,6 +1887,9 @@ where
             let (actum, _) = outcome?;
             cursor = actum.id.clone();
             acta.push(cursor.clone());
+            if self.control_directive(&actum) != ControlDirective::Continue {
+                break;
+            }
         }
         let terminal = self
             .store
@@ -2024,6 +2055,53 @@ where
         })
     }
 
+    async fn execute_graph_node(
+        &mut self,
+        parent: ActId,
+        node: PipelineNode,
+        budget: &super::Budget,
+        max_retries: usize,
+    ) -> Result<Actum, super::EngineError> {
+        Ok(match node {
+            PipelineNode::Block(block) => {
+                self.propose_one(parent, block, None, 0, max_retries, budget)
+                    .await?
+            }
+            PipelineNode::InjectedBlock { block, raw } => {
+                self.inject_one(parent, block, &raw, budget)?
+            }
+            PipelineNode::FanOut {
+                block,
+                samples,
+                strategy,
+            } => {
+                self.fan_out(parent, (block, samples, strategy), max_retries, budget)
+                    .await?
+                    .0
+            }
+            PipelineNode::FanOutPipeline {
+                nodes,
+                samples,
+                strategy,
+            } => {
+                self.fan_out_pipeline(parent, nodes, samples, strategy, max_retries, budget)
+                    .await?
+                    .0
+            }
+            PipelineNode::SubPipeline(nodes) => {
+                let pipeline = ExecutablePipeline {
+                    nodes,
+                    budget: budget.clone(),
+                    max_retries,
+                };
+                let composed = self.run_composed_step(parent, 0, &pipeline).await?;
+                self.store.get(&composed.tip).cloned().ok_or_else(|| {
+                    super::EngineError::System("composed graph tip is missing".into())
+                })?
+            }
+        })
+    }
+
     /// Execute heterogeneous independent graph nodes on separate branches.
     /// A node with one dependency extends that dependency's tip. A multi-parent
     /// node is accepted only when all dependencies resolve to the same position;
@@ -2045,8 +2123,10 @@ where
             .branches
             .get(branch_prefix)
             .cloned()
-            .unwrap_or_else(ActId::root);
+            .ok_or_else(|| super::EngineError::UnknownBranch(branch_prefix.to_owned()))?;
         let mut tips = BTreeMap::<String, ActId>::new();
+        let mut halted = false;
+        let mut goto_iterations = 0_u64;
         for layer in graph.topological_layers()? {
             let mut prepared = Vec::with_capacity(layer.len());
             for graph_node in layer {
@@ -2077,58 +2157,62 @@ where
             for (graph_node, parent) in prepared {
                 let branch = format!("{branch_prefix}-{}", graph_node.id);
                 self.session.branch(&branch, parent.clone())?;
-                let outcome: Result<Actum, super::EngineError> = async {
-                    Ok(match graph_node.node {
-                        PipelineNode::Block(block) => {
-                            self.propose_one(parent, block, None, 0, max_retries, budget)
-                                .await?
+                let mut next_parent = parent;
+                let outcome = loop {
+                    let actum = match self
+                        .execute_graph_node(
+                            next_parent.clone(),
+                            graph_node.node.clone(),
+                            budget,
+                            max_retries,
+                        )
+                        .await
+                    {
+                        Ok(actum) => actum,
+                        Err(error) => break Err(error),
+                    };
+                    acta_store::advance_branch(self.session, &branch, &actum);
+                    match self.control_directive(&actum) {
+                        ControlDirective::Continue => break Ok(actum.id),
+                        ControlDirective::Repeat => {
+                            next_parent = actum.id;
+                            if let Err(error) = self.gate(budget) {
+                                break Err(error);
+                            }
                         }
-                        PipelineNode::InjectedBlock { block, raw } => {
-                            self.inject_one(parent, block, &raw, budget)?
+                        ControlDirective::Backtrack(target) => {
+                            acta_store::move_branch_cursor(
+                                self.session,
+                                &branch,
+                                &actum.id,
+                                target.clone(),
+                            )?;
+                            halted = true;
+                            break Ok(target);
                         }
-                        PipelineNode::FanOut {
-                            block,
-                            samples,
-                            strategy,
-                        } => {
-                            self.fan_out(parent, (block, samples, strategy), max_retries, budget)
-                                .await?
-                                .0
+                        ControlDirective::GoTo(target) => {
+                            goto_iterations += 1;
+                            if goto_iterations > budget.goto_iterations {
+                                break Err(super::EngineError::BudgetExhausted);
+                            }
+                            acta_store::move_branch_cursor(
+                                self.session,
+                                &branch,
+                                &actum.id,
+                                target.clone(),
+                            )?;
+                            halted = true;
+                            break Ok(target);
                         }
-                        PipelineNode::FanOutPipeline {
-                            nodes,
-                            samples,
-                            strategy,
-                        } => {
-                            self.fan_out_pipeline(
-                                parent,
-                                nodes,
-                                samples,
-                                strategy,
-                                max_retries,
-                                budget,
-                            )
-                            .await?
-                            .0
+                        ControlDirective::Halt => {
+                            halted = true;
+                            break Ok(actum.id);
                         }
-                        PipelineNode::SubPipeline(nodes) => {
-                            let pipeline = ExecutablePipeline {
-                                nodes,
-                                budget: budget.clone(),
-                                max_retries,
-                            };
-                            let composed = self.run_composed_step(parent, 0, &pipeline).await?;
-                            self.store.get(&composed.tip).cloned().ok_or_else(|| {
-                                super::EngineError::System("composed graph tip is missing".into())
-                            })?
-                        }
-                    })
-                }
-                .await;
+                    }
+                };
                 match outcome {
-                    Ok(actum) => {
-                        acta_store::advance_branch(self.session, &branch, &actum);
-                        tips.insert(graph_node.id, actum.id);
+                    Ok(tip) => {
+                        tips.insert(graph_node.id, tip);
                     }
                     Err(error) => {
                         if layer_error.is_none() {
@@ -2139,6 +2223,9 @@ where
             }
             if let Some(error) = layer_error {
                 return Err(error);
+            }
+            if halted {
+                break;
             }
         }
         Ok(GraphRunReport { branches: tips })

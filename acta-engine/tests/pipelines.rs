@@ -1134,3 +1134,223 @@ async fn adaptive_replica_calls_overlap() {
         .unwrap();
     assert!(producer.max_active.load(Ordering::SeqCst) >= 2);
 }
+
+fn context_producer(outcome: Outcome) -> Arc<ContextProducer> {
+    Arc::new(ContextProducer {
+        calls: AtomicUsize::new(0),
+        evidence_outcome: outcome,
+        evidence_calls: AtomicUsize::new(0),
+    })
+}
+
+fn graph_node(id: &str, node: PipelineNode, after: &[&str]) -> PipelineGraphNode {
+    PipelineGraphNode {
+        id: id.into(),
+        node,
+        after: after.iter().map(|value| (*value).to_owned()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn composed_step_stops_at_a_control_artifact() {
+    let producer = context_producer(Outcome::Pass);
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let decision = serde_json::to_string(&Artifact::Decision(Decision {
+        question: "done?".into(),
+        choice: "yes".into(),
+        rationale: "enough".into(),
+        resolves: vec![],
+        route: Route::Halt,
+    }))
+    .unwrap();
+    let output = serde_json::to_string(&Artifact::Output(Output {
+        deliverable: "must not run".into(),
+        grounds: vec![],
+    }))
+    .unwrap();
+    let pipeline = ExecutablePipeline {
+        nodes: vec![
+            PipelineNode::Block(BlockType::Thought),
+            PipelineNode::InjectedBlock {
+                block: BlockType::Decision,
+                raw: decision,
+            },
+            PipelineNode::InjectedBlock {
+                block: BlockType::Output,
+                raw: output,
+            },
+        ],
+        budget: budget(),
+        max_retries: 0,
+    };
+
+    let run = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_composed_step(ActId::root(), 0, &pipeline)
+        .await
+        .unwrap();
+
+    assert_eq!(run.acta.len(), 2);
+    assert!(matches!(
+        run.result,
+        Artifact::Decision(Decision {
+            route: Route::Halt,
+            ..
+        })
+    ));
+    assert!(!store
+        .acta()
+        .any(|actum| matches!(actum.artifact, Some(Artifact::Output(_)))));
+}
+
+#[tokio::test]
+async fn graph_rejects_an_unknown_base_branch() {
+    let producer = context_producer(Outcome::Pass);
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let graph = PipelineGraph {
+        nodes: vec![graph_node(
+            "thought",
+            PipelineNode::Block(BlockType::Thought),
+            &[],
+        )],
+    };
+
+    let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_graph("missing", &graph, &budget(), 0)
+        .await;
+
+    assert!(matches!(result, Err(EngineError::UnknownBranch(name)) if name == "missing"));
+    assert_eq!(store.acta().count(), 0);
+}
+
+#[tokio::test]
+async fn graph_halt_skips_later_layers() {
+    let producer = context_producer(Outcome::Pass);
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let decision = serde_json::to_string(&Artifact::Decision(Decision {
+        question: "done?".into(),
+        choice: "yes".into(),
+        rationale: "enough".into(),
+        resolves: vec![],
+        route: Route::Halt,
+    }))
+    .unwrap();
+    let graph = PipelineGraph {
+        nodes: vec![
+            graph_node("thought", PipelineNode::Block(BlockType::Thought), &[]),
+            graph_node(
+                "decision",
+                PipelineNode::InjectedBlock {
+                    block: BlockType::Decision,
+                    raw: decision,
+                },
+                &["thought"],
+            ),
+            graph_node(
+                "output",
+                PipelineNode::Block(BlockType::Output),
+                &["decision"],
+            ),
+        ],
+    };
+
+    let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_graph("main", &graph, &budget(), 0)
+        .await
+        .unwrap();
+
+    assert!(report.branches.contains_key("decision"));
+    assert!(!report.branches.contains_key("output"));
+    assert!(!store
+        .acta()
+        .any(|actum| matches!(actum.artifact, Some(Artifact::Output(_)))));
+}
+
+#[tokio::test]
+async fn graph_repeats_inconclusive_evidence() {
+    let producer = context_producer(Outcome::Inconclusive);
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let graph = PipelineGraph {
+        nodes: vec![
+            graph_node("thought", PipelineNode::Block(BlockType::Thought), &[]),
+            graph_node("claim", PipelineNode::Block(BlockType::Claim), &["thought"]),
+            graph_node("test", PipelineNode::Block(BlockType::Test), &["claim"]),
+            graph_node(
+                "evidence",
+                PipelineNode::Block(BlockType::Evidence),
+                &["test"],
+            ),
+        ],
+    };
+
+    let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_graph("main", &graph, &budget(), 0)
+        .await
+        .unwrap();
+    let outcomes = store
+        .acta()
+        .filter_map(|actum| match actum.artifact.as_ref() {
+            Some(Artifact::Evidence(value)) => Some(value.outcome.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(outcomes.len(), 2);
+    assert!(outcomes.contains(&Outcome::Inconclusive));
+    assert!(outcomes.contains(&Outcome::Pass));
+    assert!(matches!(
+        store.get(&report.branches["evidence"]).unwrap().artifact,
+        Some(Artifact::Evidence(Evidence {
+            outcome: Outcome::Pass,
+            ..
+        }))
+    ));
+}
+
+#[tokio::test]
+async fn graph_failed_evidence_backtracks_and_skips_descendants() {
+    let producer = context_producer(Outcome::Fail);
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    let cache = InMemoryProposeCache::default();
+    let graph = PipelineGraph {
+        nodes: vec![
+            graph_node("thought", PipelineNode::Block(BlockType::Thought), &[]),
+            graph_node("claim", PipelineNode::Block(BlockType::Claim), &["thought"]),
+            graph_node("test", PipelineNode::Block(BlockType::Test), &["claim"]),
+            graph_node(
+                "evidence",
+                PipelineNode::Block(BlockType::Evidence),
+                &["test"],
+            ),
+            graph_node(
+                "decision",
+                PipelineNode::Block(BlockType::Decision),
+                &["evidence"],
+            ),
+        ],
+    };
+
+    let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .run_graph("main", &graph, &budget(), 0)
+        .await
+        .unwrap();
+
+    assert_eq!(report.branches["evidence"], report.branches["claim"]);
+    assert_eq!(session.branches["main-evidence"], report.branches["claim"]);
+    assert!(!report.branches.contains_key("decision"));
+    assert!(store.acta().any(|actum| matches!(
+        actum.artifact,
+        Some(Artifact::Evidence(Evidence {
+            outcome: Outcome::Fail,
+            ..
+        }))
+    )));
+}
