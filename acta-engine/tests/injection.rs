@@ -87,17 +87,18 @@ async fn injected_thought_reaches_decision_without_a_model_call() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::InjectedBlock {
                 block: BlockType::Thought,
                 raw: thought_raw("seed reasoning"),
             },
             PipelineNode::Block(BlockType::Decision),
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     let report = Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
         .unwrap()
         .run("main", &pipeline)
@@ -125,14 +126,15 @@ async fn malformed_injection_records_a_failure_and_errors() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::InjectedBlock {
+    let pipeline = ExecutablePipeline::new(
+        vec![PipelineNode::InjectedBlock {
             block: BlockType::Thought,
             raw: "not valid json".into(),
         }],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
         .run("main", &pipeline)
@@ -149,24 +151,25 @@ async fn malformed_injection_records_a_failure_and_errors() {
 #[test]
 fn injected_block_still_type_checks_its_precondition() {
     // Evidence requires a pending Test regardless of who produces it.
-    let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::InjectedBlock {
+    let pipeline = ExecutablePipeline::new(
+        vec![PipelineNode::InjectedBlock {
             block: BlockType::Evidence,
             raw: "{}".into(),
         }],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .unwrap_err();
     assert!(matches!(
-        pipeline.validate(),
-        Err(EngineError::IllTyped(BlockType::Evidence))
+        pipeline,
+        EngineError::IllTyped(BlockType::Evidence)
     ));
 }
 
 #[test]
 fn injection_is_rejected_inside_a_fan_out() {
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::FanOutPipeline {
                 nodes: vec![PipelineNode::InjectedBlock {
@@ -177,13 +180,11 @@ fn injection_is_rejected_inside_a_fan_out() {
                 strategy: Strategy::Union,
             },
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
-    assert!(matches!(
-        pipeline.validate(),
-        Err(EngineError::InvalidPipelineGraph(_))
-    ));
+        budget(),
+        0,
+    )
+    .unwrap_err();
+    assert!(matches!(pipeline, EngineError::InvalidPipelineGraph(_)));
 }
 
 #[tokio::test]
@@ -193,14 +194,15 @@ async fn ablation_removes_injection_that_references_the_target() {
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
 
-    let prefix = ExecutablePipeline {
-        nodes: vec![
+    let prefix = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Claim),
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
         .unwrap()
         .run("main", &prefix)
@@ -247,11 +249,9 @@ async fn visibility_ablation_refuses_to_replace_a_human_with_the_configured_mode
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::Block(BlockType::Thought)],
-        budget: budget(),
-        max_retries: 0,
-    };
+    let pipeline =
+        ExecutablePipeline::new(vec![PipelineNode::Block(BlockType::Thought)], budget(), 0)
+            .expect("valid pipeline");
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
         .unwrap()
         .run("main", &pipeline)

@@ -69,9 +69,14 @@ where
             let Some(node) = nodes.get(projection.control.pipeline_position) else {
                 break;
             };
-            self.gate(&pipeline.budget)?;
+            self.gate(pipeline.budget())?;
             let (actum, analysis) = self
-                .execute_node(cursor.clone(), node, &pipeline.budget, pipeline.max_retries)
+                .execute_node(
+                    cursor.clone(),
+                    node,
+                    pipeline.budget(),
+                    pipeline.max_retries(),
+                )
                 .await?;
             analyses.extend(analysis);
             acta_store::advance_branch(self.session, &branch, &actum);
@@ -93,7 +98,7 @@ where
                 }
                 Some(Route::GoTo(target)) => {
                     goto_iterations += 1;
-                    if goto_iterations > pipeline.budget.goto_iterations {
+                    if goto_iterations > pipeline.budget().goto_iterations() {
                         return Err(super::EngineError::BudgetExhausted);
                     }
                     let target = target.clone();
@@ -160,11 +165,7 @@ where
                 .await?
             }
             PipelineNode::SubPipeline(nodes) => {
-                let pipeline = ExecutablePipeline {
-                    nodes: nodes.clone(),
-                    budget: budget.clone(),
-                    max_retries,
-                };
+                let pipeline = ExecutablePipeline::new(nodes.clone(), budget.clone(), max_retries)?;
                 let composed = self.run_composed_step(parent, 0, &pipeline).await?;
                 let actum = self.store.share(&composed.tip).ok_or_else(|| {
                     super::EngineError::System("composed graph tip is missing".into())
@@ -282,7 +283,7 @@ where
                 };
                 match outcome {
                     Ok(tip) => {
-                        tips.insert(graph_node.id, tip);
+                        tips.insert(graph_node.id.clone(), tip);
                     }
                     Err(error) => layer_error = layer_error.or(Some(error)),
                 }

@@ -16,28 +16,28 @@ fn unbounded_or_empty_budget_is_unconstructible() {
 
 #[test]
 fn symbolic_type_check_rejects_before_execution() {
-    let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::Block(BlockType::Evidence)],
-        budget: Budget::bounded(1, 0, Duration::from_secs(1)).unwrap(),
-        max_retries: 0,
-    };
+    let pipeline = ExecutablePipeline::new(
+        vec![PipelineNode::Block(BlockType::Evidence)],
+        Budget::bounded(1, 0, Duration::from_secs(1)).unwrap(),
+        0,
+    )
+    .unwrap_err();
     assert!(matches!(
-        pipeline.validate(),
-        Err(EngineError::IllTyped(BlockType::Evidence))
+        pipeline,
+        EngineError::IllTyped(BlockType::Evidence)
     ));
 }
 
 #[test]
 fn symbolic_type_check_enforces_claim_and_hypothesis_inputs() {
     for block in [BlockType::Claim, BlockType::Hypothesis] {
-        let pipeline = ExecutablePipeline {
-            nodes: vec![PipelineNode::Block(block)],
-            budget: Budget::bounded(1, 0, Duration::from_secs(1)).unwrap(),
-            max_retries: 0,
-        };
-        assert!(
-            matches!(pipeline.validate(), Err(EngineError::IllTyped(actual)) if actual == block)
-        );
+        let pipeline = ExecutablePipeline::new(
+            vec![PipelineNode::Block(block)],
+            Budget::bounded(1, 0, Duration::from_secs(1)).unwrap(),
+            0,
+        )
+        .unwrap_err();
+        assert!(matches!(pipeline, EngineError::IllTyped(actual) if actual == block));
     }
 }
 
@@ -87,51 +87,54 @@ fn pipeline_graph_topologically_orders_dependencies_and_rejects_cycles() {
 
 #[test]
 fn decision_requires_prior_reasoning_material() {
-    let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::Block(BlockType::Decision)],
-        budget: Budget::bounded(1, 0, Duration::from_secs(1)).unwrap(),
-        max_retries: 0,
-    };
+    let pipeline = ExecutablePipeline::new(
+        vec![PipelineNode::Block(BlockType::Decision)],
+        Budget::bounded(1, 0, Duration::from_secs(1)).unwrap(),
+        0,
+    )
+    .unwrap_err();
     assert!(matches!(
-        pipeline.validate(),
-        Err(EngineError::IllTyped(BlockType::Decision))
+        pipeline,
+        EngineError::IllTyped(BlockType::Decision)
     ));
 }
 
 #[test]
 fn decision_rejects_unrelated_assumption_material() {
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Assumption),
             PipelineNode::Block(BlockType::Decision),
         ],
-        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
-        max_retries: 0,
-    };
+        Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        0,
+    )
+    .unwrap_err();
     assert!(matches!(
-        pipeline.validate(),
-        Err(EngineError::IllTyped(BlockType::Decision))
+        pipeline,
+        EngineError::IllTyped(BlockType::Decision)
     ));
 }
 
 #[test]
 fn decision_accepts_hypothesis_material() {
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Hypothesis),
             PipelineNode::Block(BlockType::Decision),
         ],
-        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
-        max_retries: 0,
-    };
+        Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        0,
+    )
+    .expect("valid pipeline");
     pipeline.validate().unwrap();
 }
 
 #[test]
 fn replicated_subpipeline_inherits_outer_projection_contracts() {
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Claim),
             PipelineNode::FanOutPipeline {
@@ -143,49 +146,49 @@ fn replicated_subpipeline_inherits_outer_projection_contracts() {
                 strategy: acta_core::Strategy::Synthesize,
             },
         ],
-        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
-        max_retries: 0,
-    };
+        Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        0,
+    )
+    .expect("valid pipeline");
     pipeline.validate().unwrap();
 }
 
 #[test]
 fn evidence_postcondition_is_not_assumed_to_preserve_pending_test() {
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Claim),
             PipelineNode::Block(BlockType::Test),
             PipelineNode::Block(BlockType::Evidence),
             PipelineNode::Block(BlockType::Evidence),
         ],
-        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
-        max_retries: 0,
-    };
+        Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        0,
+    )
+    .unwrap_err();
     assert!(matches!(
-        pipeline.validate(),
-        Err(EngineError::IllTyped(BlockType::Evidence))
+        pipeline,
+        EngineError::IllTyped(BlockType::Evidence)
     ));
 }
 
 #[test]
 fn fan_out_strategy_contracts_are_checked_before_execution() {
-    let vote = ExecutablePipeline {
-        nodes: vec![PipelineNode::FanOut {
+    let vote = ExecutablePipeline::new(
+        vec![PipelineNode::FanOut {
             block: BlockType::Thought,
             samples: 3,
             strategy: acta_core::Strategy::Vote,
         }],
-        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
-        max_retries: 0,
-    };
-    assert!(matches!(
-        vote.validate(),
-        Err(EngineError::IllTyped(BlockType::Thought))
-    ));
+        Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        0,
+    )
+    .unwrap_err();
+    assert!(matches!(vote, EngineError::IllTyped(BlockType::Thought)));
 
-    let union = ExecutablePipeline {
-        nodes: vec![
+    let union = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::FanOut {
                 block: BlockType::Claim,
@@ -193,13 +196,11 @@ fn fan_out_strategy_contracts_are_checked_before_execution() {
                 strategy: acta_core::Strategy::Union,
             },
         ],
-        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
-        max_retries: 0,
-    };
-    assert!(matches!(
-        union.validate(),
-        Err(EngineError::IllTyped(BlockType::Claim))
-    ));
+        Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        0,
+    )
+    .unwrap_err();
+    assert!(matches!(union, EngineError::IllTyped(BlockType::Claim)));
 }
 
 #[test]
@@ -253,15 +254,13 @@ fn destructive_steps_do_not_guarantee_targets_for_later_blocks() {
         ],
     ];
     for blocks in cases {
-        let pipeline = ExecutablePipeline {
-            nodes: blocks.into_iter().map(PipelineNode::Block).collect(),
-            budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
-            max_retries: 0,
-        };
-        assert!(matches!(
-            pipeline.validate(),
-            Err(EngineError::IllTyped(BlockType::Test))
-        ));
+        let pipeline = ExecutablePipeline::new(
+            blocks.into_iter().map(PipelineNode::Block).collect(),
+            Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+            0,
+        )
+        .unwrap_err();
+        assert!(matches!(pipeline, EngineError::IllTyped(BlockType::Test)));
     }
 }
 

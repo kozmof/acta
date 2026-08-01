@@ -16,7 +16,7 @@ fn append_fixture<S: ActaStore>(store: &mut S, actum: &mut Actum) {
     } else {
         project(store, store.root_projection(), &actum.parent).unwrap()
     };
-    let mut context = acta_boundary::render_trace_budgeted(
+    let mut context = acta_core::render_trace_budgeted(
         store,
         &projection,
         &actum.parent,

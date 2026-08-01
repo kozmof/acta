@@ -19,11 +19,11 @@ use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub struct Budget {
-    pub max_acta: u64,
+    max_acta: u64,
     /// Zero disables the monetary gate; actum and wall-clock gates remain.
-    pub cost_ceiling_micros: u64,
-    pub wall_clock: Duration,
-    pub goto_iterations: u64,
+    cost_ceiling_micros: u64,
+    wall_clock: Duration,
+    goto_iterations: u64,
 }
 
 impl Budget {
@@ -41,6 +41,27 @@ impl Budget {
             wall_clock,
             goto_iterations: max_acta,
         })
+    }
+
+    pub const fn max_acta(&self) -> u64 {
+        self.max_acta
+    }
+    pub const fn cost_ceiling_micros(&self) -> u64 {
+        self.cost_ceiling_micros
+    }
+    pub const fn wall_clock(&self) -> Duration {
+        self.wall_clock
+    }
+    pub const fn goto_iterations(&self) -> u64 {
+        self.goto_iterations
+    }
+
+    pub fn with_goto_iterations(mut self, limit: u64) -> Result<Self, EngineError> {
+        if limit == 0 {
+            return Err(EngineError::InvalidBudget);
+        }
+        self.goto_iterations = limit;
+        Ok(self)
     }
 }
 

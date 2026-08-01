@@ -4,8 +4,8 @@ mod ops;
 use acta_core::{
     apply_effective_actum, apply_version, canonical_hash, input_hash, is_ancestor, mark_superseded,
     parent_path, project, validate, verify_actum, ActId, Actum, Artifact, BlockType, ComposedStep,
-    Context, EvidenceSource, FoldError, IntegrityError, Projection, Reject, TraceView,
-    ValidationView, PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION,
+    Context, EvidenceSource, FoldError, IntegrityError, Projection, Reject, RenderTraceError,
+    TraceView, ValidationView, PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION,
     VALIDATE_VERSION,
 };
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,7 @@ pub enum StoreError {
     #[error("unsupported recorded render policy: {0}")]
     RenderPolicy(String),
     #[error(transparent)]
-    RenderTrace(#[from] acta_boundary::RenderTraceError),
+    RenderTrace(#[from] RenderTraceError),
     #[error("unsupported recorded validation policy: {0}")]
     ValidationPolicy(String),
     #[error("unsupported recorded serialization policy: {0}")]
@@ -122,6 +122,8 @@ type MemoEntry = (usize, Projection);
 #[derive(Debug, Default)]
 pub struct MemoryStore {
     acta: BTreeMap<ActId, Arc<Actum>>,
+    children: BTreeMap<ActId, BTreeSet<ActId>>,
+    heads: BTreeSet<ActId>,
     root: Projection,
     /// Memoized folds, keyed by tip. Acta are immutable and an actum's
     /// ancestry never changes, so an entry stays correct for the life of the
@@ -146,11 +148,32 @@ impl MemoryStore {
         Self::with_acta(BTreeMap::new(), root)
     }
     fn with_acta(acta: BTreeMap<ActId, Arc<Actum>>, root: Projection) -> Self {
+        let mut children = BTreeMap::<ActId, BTreeSet<ActId>>::new();
+        let mut heads = acta.keys().cloned().collect::<BTreeSet<_>>();
+        for actum in acta.values() {
+            children
+                .entry(actum.parent.clone())
+                .or_default()
+                .insert(actum.id.clone());
+            heads.remove(&actum.parent);
+        }
         Self {
             acta,
+            children,
+            heads,
             root,
             projections: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    fn insert_indexed(&mut self, actum: Arc<Actum>) {
+        self.children
+            .entry(actum.parent.clone())
+            .or_default()
+            .insert(actum.id.clone());
+        self.heads.remove(&actum.parent);
+        self.heads.insert(actum.id.clone());
+        self.acta.insert(actum.id.clone(), actum);
     }
     pub fn acta(&self) -> impl Iterator<Item = &Actum> {
         self.acta.values().map(Arc::as_ref)
@@ -267,7 +290,7 @@ impl MemoryStore {
             let projection = self
                 .projection_for_candidate(actum)
                 .map_err(|_| StoreError::MissingParent(actum.parent.clone()))?;
-            let context = acta_boundary::render_trace_versioned(
+            let context = acta_core::render_trace_versioned(
                 self,
                 &projection,
                 &actum.parent,
@@ -281,7 +304,7 @@ impl MemoryStore {
             let projection = self
                 .projection_for_candidate(actum)
                 .map_err(|_| StoreError::MissingParent(actum.parent.clone()))?;
-            let mut context = acta_boundary::render_trace_versioned(
+            let mut context = acta_core::render_trace_versioned(
                 self,
                 &projection,
                 &actum.parent,
@@ -290,7 +313,7 @@ impl MemoryStore {
                 token_budget,
             )?;
             if let Artifact::Aggregate(aggregate) = artifact {
-                acta_boundary::extend_with_siblings(
+                acta_core::extend_with_siblings(
                     &mut context,
                     aggregate.siblings.iter().filter_map(|id| {
                         let sibling = self.acta.get(id)?.artifact.as_ref()?;
@@ -420,7 +443,7 @@ impl MemoryStore {
         verify_actum(&actum)?;
         self.validate_graph_position(&actum)?;
         self.validate_supersedes(&actum)?;
-        self.acta.insert(actum.id.clone(), actum);
+        self.insert_indexed(actum);
         Ok(())
     }
     /// The graph facts every append checks, whatever else it verifies: the id
@@ -481,7 +504,7 @@ impl ValidationView for MemoryStore {
 impl ActaStore for MemoryStore {
     fn append(&mut self, actum: Arc<Actum>) -> Result<(), StoreError> {
         self.validate_candidate(&actum)?;
-        self.acta.insert(actum.id.clone(), actum);
+        self.insert_indexed(actum);
         Ok(())
     }
     fn share(&self, id: &ActId) -> Option<Arc<Actum>> {
@@ -491,19 +514,13 @@ impl ActaStore for MemoryStore {
         self.acta.keys().cloned().collect()
     }
     fn children(&self, parent: &ActId) -> Vec<ActId> {
-        self.acta
-            .values()
-            .filter(|a| &a.parent == parent)
-            .map(|a| a.id.clone())
-            .collect()
+        self.children
+            .get(parent)
+            .map(|children| children.iter().cloned().collect())
+            .unwrap_or_default()
     }
     fn heads(&self) -> Vec<ActId> {
-        let parents: BTreeSet<_> = self.acta.values().map(|a| a.parent.clone()).collect();
-        self.acta
-            .keys()
-            .filter(|id| !parents.contains(*id))
-            .cloned()
-            .collect()
+        self.heads.iter().cloned().collect()
     }
     fn root_projection(&self) -> &Projection {
         &self.root
@@ -606,7 +623,7 @@ impl ActaStore for JsonlStore {
             let _ = file.set_len(original_len).and_then(|()| file.sync_data());
             return Err(StoreError::Io(error));
         }
-        self.memory.acta.insert(actum.id.clone(), actum);
+        self.memory.insert_indexed(actum);
         Ok(())
     }
     fn share(&self, id: &ActId) -> Option<Arc<Actum>> {

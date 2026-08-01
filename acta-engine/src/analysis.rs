@@ -49,7 +49,7 @@ pub fn visibility_cone<V: TraceView>(
     Ok(acta_core::reachable(target, |id| {
         observers
             .get(id)
-            .map(|seen_by| seen_by.iter().map(|id| (*id).clone()).collect())
+            .map(|seen_by| seen_by.to_vec())
             .unwrap_or_default()
     }))
 }

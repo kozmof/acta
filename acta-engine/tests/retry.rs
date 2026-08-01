@@ -23,11 +23,12 @@ async fn rejection_is_recorded_then_bounded_retry_succeeds() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::Block(BlockType::Thought)],
-        budget: Budget::bounded(10, 0, Duration::from_secs(10)).unwrap(),
-        max_retries: 1,
-    };
+    let pipeline = ExecutablePipeline::new(
+        vec![PipelineNode::Block(BlockType::Thought)],
+        Budget::bounded(10, 0, Duration::from_secs(10)).unwrap(),
+        1,
+    )
+    .expect("valid pipeline");
     let report = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
         .run("main", &pipeline)
@@ -84,11 +85,12 @@ async fn producer_error_is_recorded_before_returning() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::Block(BlockType::Thought)],
-        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
-        max_retries: 0,
-    };
+    let pipeline = ExecutablePipeline::new(
+        vec![PipelineNode::Block(BlockType::Thought)],
+        Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        0,
+    )
+    .expect("valid pipeline");
 
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
@@ -129,11 +131,12 @@ async fn wall_clock_overrun_is_recorded_as_failure() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::Block(BlockType::Thought)],
-        budget: Budget::bounded(10, 0, Duration::from_millis(20)).unwrap(),
-        max_retries: 0,
-    };
+    let pipeline = ExecutablePipeline::new(
+        vec![PipelineNode::Block(BlockType::Thought)],
+        Budget::bounded(10, 0, Duration::from_millis(20)).unwrap(),
+        0,
+    )
+    .expect("valid pipeline");
 
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
@@ -170,15 +173,16 @@ async fn fan_out_records_every_spawned_result_when_one_call_fails() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::FanOut {
+    let pipeline = ExecutablePipeline::new(
+        vec![PipelineNode::FanOut {
             block: BlockType::Thought,
             samples: 3,
             strategy: Strategy::Rank,
         }],
-        budget: Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
-        max_retries: 0,
-    };
+        Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(),
+        0,
+    )
+    .expect("valid pipeline");
 
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
@@ -326,8 +330,8 @@ async fn failed_fan_out_does_not_advance_branch_to_retry_sibling() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Claim),
             PipelineNode::FanOut {
@@ -336,9 +340,10 @@ async fn failed_fan_out_does_not_advance_branch_to_retry_sibling() {
                 strategy: Strategy::Vote,
             },
         ],
-        budget: Budget::bounded(20, 0, Duration::from_secs(10)).unwrap(),
-        max_retries: 1,
-    };
+        Budget::bounded(20, 0, Duration::from_secs(10)).unwrap(),
+        1,
+    )
+    .expect("valid pipeline");
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
         .run("main", &pipeline)

@@ -87,8 +87,7 @@ pub fn rebase<S: ActaStore>(
             continue;
         };
         let artifact = original.remap_references(&remapped);
-        let context =
-            acta_boundary::render_trace_budgeted(store, &onto, &parent, artifact.block(), 0)?;
+        let context = acta_core::render_trace_budgeted(store, &onto, &parent, artifact.block(), 0)?;
         validate(&artifact, artifact.block(), &context, &onto, store, &parent).map_err(
             |source_error| MergeError::Invalid {
                 actum: source.id.clone(),
@@ -220,7 +219,7 @@ pub fn merge_commuting_suffix<S: ActaStore>(
             .clone()
             .expect("filtered to artifact-bearing acta");
         let context =
-            acta_boundary::render_trace_budgeted(store, &projection, &parent, artifact.block(), 0)?;
+            acta_core::render_trace_budgeted(store, &projection, &parent, artifact.block(), 0)?;
         validate(
             &artifact,
             artifact.block(),

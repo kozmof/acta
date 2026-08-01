@@ -1,6 +1,5 @@
 mod openai_compatible;
 mod producers;
-mod render;
 mod string_boundary;
 
 use acta_core::{
@@ -13,14 +12,14 @@ use std::{
     sync::Mutex,
 };
 
-pub use openai_compatible::{OpenAiCompatibleBackend, TokenPricing};
-pub use producers::{
-    aggregate_rank, aggregate_union, analyze_pivotality, human_artifact, parse, PivotalityAnalysis,
-};
-pub use render::{
+pub use acta_core::{
     extend_with_siblings, render_trace_budgeted, render_trace_versioned, RenderTraceError,
     UnsupportedRenderPolicy, PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION,
     VALIDATE_VERSION,
+};
+pub use openai_compatible::{OpenAiCompatibleBackend, TokenPricing};
+pub use producers::{
+    aggregate_rank, aggregate_union, analyze_pivotality, human_artifact, parse, PivotalityAnalysis,
 };
 pub use string_boundary::{
     encode, parse_raw, CompletionBackend, StandardLlmBlocks, StringProposal, StringPropose,

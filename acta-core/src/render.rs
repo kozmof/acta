@@ -3,15 +3,12 @@
 //! what the trace records, and the store can reconstruct any historical
 //! context by replaying this same function.
 
-use crate::{instruction, obligations};
-use acta_core::{
-    legal_target, parent_path, ActId, Artifact, BlockType, Context, Exhibit, ExhibitRole,
-    FoldError, Move, Projection, TraceView,
+use crate::{
+    block_schema, legal_target, parent_path, ActId, Artifact, BlockType, Context, Exhibit,
+    ExhibitRole, FoldError, Move, Projection, TraceView,
 };
 
-pub use acta_core::{
-    PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION, VALIDATE_VERSION,
-};
+use crate::RENDER_POLICY_VERSION;
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("unsupported render policy version: {0}")]
@@ -65,6 +62,22 @@ fn exhibit(projection: &Projection, block: BlockType, id: &ActId, artifact: &Art
 
 /// The prompt frame for a block, without material. Both render policies fill
 /// the same frame; only their exhibit selection differs.
+fn instruction(b: BlockType) -> &'static str {
+    match b {
+        BlockType::Thought => "Explore the current goal.",
+        BlockType::Hypothesis => "Propose a testable explanation.",
+        BlockType::Claim => "State a falsifiable claim.",
+        BlockType::Assumption => "Make a premise and scope explicit.",
+        BlockType::Critique => "Attack one exhibited active target.",
+        BlockType::CounterExample => "Give a concrete refuting instance.",
+        BlockType::Test => "Define a procedure and pass condition.",
+        BlockType::Evidence => "Record observation, provenance, and verdict.",
+        BlockType::Decision => "Commit a choice, rationale, resolved targets, and route.",
+        BlockType::Aggregate => "Join sibling artifacts.",
+        BlockType::Output => "Produce the final deliverable grounded in decisions.",
+    }
+}
+
 fn frame(projection: &Projection, block: BlockType) -> Context {
     Context {
         goal: projection.goal().to_owned(),
@@ -73,7 +86,7 @@ fn frame(projection: &Projection, block: BlockType) -> Context {
             instruction: instruction(block).into(),
         },
         material: Vec::new(),
-        obligations: obligations(block),
+        obligations: block_schema(block),
     }
 }
 

@@ -30,9 +30,9 @@ pub enum PipelineNode {
 
 #[derive(Clone, Debug)]
 pub struct ExecutablePipeline {
-    pub nodes: Vec<PipelineNode>,
-    pub budget: super::Budget,
-    pub max_retries: usize,
+    nodes: Vec<PipelineNode>,
+    budget: super::Budget,
+    max_retries: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -48,7 +48,7 @@ pub struct PipelineGraph {
 }
 
 impl PipelineGraph {
-    pub fn topological_nodes(&self) -> Result<Vec<PipelineGraphNode>, super::EngineError> {
+    pub fn topological_nodes(&self) -> Result<Vec<&PipelineGraphNode>, super::EngineError> {
         let ids = self
             .nodes
             .iter()
@@ -83,7 +83,7 @@ impl PipelineGraph {
                 ));
             };
             emitted.insert(next.id.clone());
-            output.push(next.clone());
+            output.push(next);
         }
         Ok(output)
     }
@@ -92,14 +92,14 @@ impl PipelineGraph {
         Ok(self
             .topological_nodes()?
             .into_iter()
-            .map(|node| node.node)
+            .map(|node| node.node.clone())
             .collect())
     }
 
-    pub fn topological_layers(&self) -> Result<Vec<Vec<PipelineGraphNode>>, super::EngineError> {
+    pub fn topological_layers(&self) -> Result<Vec<Vec<&PipelineGraphNode>>, super::EngineError> {
         let ordered = self.topological_nodes()?;
         let mut depths = BTreeMap::<String, usize>::new();
-        let mut layers = Vec::<Vec<PipelineGraphNode>>::new();
+        let mut layers = Vec::<Vec<&PipelineGraphNode>>::new();
         for node in ordered {
             let depth = node
                 .after
@@ -120,23 +120,22 @@ impl PipelineGraph {
     /// the chain of nodes leading to it establishes what it requires, so each
     /// path is checked in full rather than node by node.
     pub fn validate_contracts(&self) -> Result<(), super::EngineError> {
-        let mut paths = BTreeMap::<String, Vec<PipelineNode>>::new();
+        let mut states = BTreeMap::<&str, SymbolicProjection>::new();
         for node in self.topological_nodes()? {
             if node.after.len() > 1 {
                 return Err(super::EngineError::InvalidPipelineGraph(
                     "divergent dependencies require an explicit aggregate or merge".into(),
                 ));
             }
-            let mut path = node
+            let input = node
                 .after
                 .iter()
                 .next()
-                .and_then(|id| paths.get(id))
+                .and_then(|id| states.get(id.as_str()))
                 .cloned()
                 .unwrap_or_default();
-            path.push(node.node);
-            validate_nodes(&path, SymbolicProjection::default())?;
-            paths.insert(node.id, path);
+            let output = validate_nodes(std::slice::from_ref(&node.node), input)?;
+            states.insert(node.id.as_str(), output);
         }
         Ok(())
     }
@@ -200,6 +199,30 @@ impl SymbolicProjection {
 }
 
 impl ExecutablePipeline {
+    pub fn new(
+        nodes: Vec<PipelineNode>,
+        budget: super::Budget,
+        max_retries: usize,
+    ) -> Result<Self, super::EngineError> {
+        let pipeline = Self {
+            nodes,
+            budget,
+            max_retries,
+        };
+        pipeline.validate()?;
+        Ok(pipeline)
+    }
+
+    pub fn nodes(&self) -> &[PipelineNode] {
+        &self.nodes
+    }
+    pub const fn budget(&self) -> &super::Budget {
+        &self.budget
+    }
+    pub const fn max_retries(&self) -> usize {
+        self.max_retries
+    }
+
     pub fn from_graph(
         graph: &PipelineGraph,
         budget: super::Budget,

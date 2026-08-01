@@ -30,16 +30,17 @@ pub fn parent_path<'a, V: TraceView>(
         return Ok(vec![]);
     }
     let mut path = vec![];
-    let mut cursor = tip.clone();
+    let root = ActId::root();
+    let mut cursor = tip;
     let mut seen = BTreeSet::new();
-    while cursor != ActId::root() {
-        if !seen.insert(cursor.clone()) {
-            return Err(FoldError::Cycle(cursor));
+    while cursor != &root {
+        if !seen.insert(cursor) {
+            return Err(FoldError::Cycle(cursor.clone()));
         }
         let actum = view
-            .get(&cursor)
+            .get(cursor)
             .ok_or_else(|| FoldError::Unknown(cursor.clone()))?;
-        cursor = actum.parent.clone();
+        cursor = &actum.parent;
         path.push(actum);
     }
     path.reverse();
@@ -98,11 +99,14 @@ pub(crate) fn referrers<'a, V: TraceView>(
 /// Grow `cone` from `target` by following `edges` to a fixpoint. Each actum is
 /// dequeued once and its dependents are visited once, so the walk is linear in
 /// (acta + citations) rather than quadratic in a rescanning fixpoint.
-pub fn reachable(target: &ActId, mut edges: impl FnMut(&ActId) -> Vec<ActId>) -> BTreeSet<ActId> {
+pub fn reachable<'a>(
+    target: &'a ActId,
+    mut edges: impl FnMut(&ActId) -> Vec<&'a ActId>,
+) -> BTreeSet<ActId> {
     let mut cone = BTreeSet::from([target.clone()]);
-    let mut worklist = vec![target.clone()];
+    let mut worklist = vec![target];
     while let Some(current) = worklist.pop() {
-        for dependent in edges(&current) {
+        for dependent in edges(current) {
             if cone.insert(dependent.clone()) {
                 worklist.push(dependent);
             }
@@ -117,7 +121,7 @@ pub fn structural_cone<V: TraceView>(view: &V, all: &[ActId], target: &ActId) ->
     reachable(target, |id| {
         index
             .get(id)
-            .map(|dependents| dependents.iter().map(|id| (*id).clone()).collect())
+            .map(|dependents| dependents.to_vec())
             .unwrap_or_default()
     })
 }

@@ -15,7 +15,7 @@ fn prepare_fixture<S: ActaStore>(store: &S, actum: &mut Actum) {
     } else {
         project(store, store.root_projection(), &actum.parent).unwrap()
     };
-    let context = acta_boundary::render_trace_budgeted(
+    let context = acta_core::render_trace_budgeted(
         store,
         &projection,
         &actum.parent,
@@ -289,7 +289,7 @@ fn store_reconstructs_recorded_visibility_for_ref_closure() {
     // critique below, so the budget this test derives is the budget that
     // actually applies.
     let render = |token_budget| {
-        acta_boundary::render_trace_budgeted(
+        acta_core::render_trace_budgeted(
             &store,
             &projection,
             &second.id,
@@ -450,7 +450,7 @@ fn store_requires_and_verifies_every_live_input_identity() {
     ));
 
     let projection = Projection::default();
-    let context = acta_boundary::render_trace_budgeted(
+    let context = acta_core::render_trace_budgeted(
         &MemoryStore::new(),
         &projection,
         &ActId::root(),

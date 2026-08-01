@@ -11,6 +11,7 @@ mod evaluation;
 mod fold;
 mod integrity;
 mod projection;
+mod render;
 mod validate;
 mod version;
 
@@ -42,6 +43,10 @@ pub use fold::{
 };
 pub use integrity::{verify_actum, IntegrityError};
 pub use projection::{Active, Closed, Control, Projection, ReadOnly};
+pub use render::{
+    extend_with_siblings, render_trace_budgeted, render_trace_versioned, RenderTraceError,
+    UnsupportedRenderPolicy,
+};
 pub use validate::{is_ancestor, validate, Reject, ValidationView};
 pub use version::{
     apply_version, block_schema, canonical_hash, canonical_json, APPLY_SEMANTIC_VERSION,

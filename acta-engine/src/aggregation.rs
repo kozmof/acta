@@ -538,12 +538,7 @@ where
         if samples == 0 {
             return Err(super::EngineError::EmptyFanOut);
         }
-        let pipeline = ExecutablePipeline {
-            nodes,
-            budget: budget.clone(),
-            max_retries,
-        };
-        pipeline.validate()?;
+        let pipeline = ExecutablePipeline::new(nodes, budget.clone(), max_retries)?;
         let flattened = pipeline.flattened_nodes();
         let mut siblings = Vec::with_capacity(samples);
         if flattened
@@ -659,13 +654,13 @@ where
                         *block,
                         Some(sample_index.saturating_mul(length).saturating_add(position)),
                         0,
-                        pipeline.max_retries,
-                        &pipeline.budget,
+                        pipeline.max_retries(),
+                        pipeline.budget(),
                     )
                     .await
                     .map(|actum| (actum, None)),
                 PipelineNode::InjectedBlock { block, raw } => self
-                    .inject_one(cursor.clone(), *block, raw, &pipeline.budget)
+                    .inject_one(cursor.clone(), *block, raw, pipeline.budget())
                     .map(|actum| (actum, None)),
                 PipelineNode::FanOut {
                     block,
@@ -675,8 +670,8 @@ where
                     self.fan_out(
                         cursor.clone(),
                         (*block, *samples, *strategy),
-                        pipeline.max_retries,
-                        &pipeline.budget,
+                        pipeline.max_retries(),
+                        pipeline.budget(),
                     )
                     .await
                 }
@@ -690,8 +685,8 @@ where
                         nodes.clone(),
                         *samples,
                         *strategy,
-                        pipeline.max_retries,
-                        &pipeline.budget,
+                        pipeline.max_retries(),
+                        pipeline.budget(),
                     ))
                     .await
                 }

@@ -166,11 +166,7 @@ async fn run(nodes: Vec<PipelineNode>, outcome: Outcome) -> (RunReport, Session,
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes,
-        budget: budget(),
-        max_retries: 1,
-    };
+    let pipeline = ExecutablePipeline::new(nodes, budget(), 1).expect("valid pipeline");
     let report = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
         .run("main", &pipeline)
@@ -283,18 +279,8 @@ async fn ill_typed_pipeline_spends_no_proposals() {
         evidence_outcome: Outcome::Pass,
         evidence_calls: AtomicUsize::new(0),
     });
-    let mut store = MemoryStore::new();
-    let mut session = Session::new("goal");
-    let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::Block(BlockType::Evidence)],
-        budget: budget(),
-        max_retries: 0,
-    };
-    let result = Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
-        .unwrap()
-        .run("main", &pipeline)
-        .await;
+    let result =
+        ExecutablePipeline::new(vec![PipelineNode::Block(BlockType::Evidence)], budget(), 0);
     assert!(matches!(
         result,
         Err(EngineError::IllTyped(BlockType::Evidence))
@@ -356,8 +342,8 @@ async fn adaptive_vote_widens_with_fresh_samples() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Claim),
             PipelineNode::FanOut {
@@ -366,9 +352,10 @@ async fn adaptive_vote_widens_with_fresh_samples() {
                 strategy: Strategy::Vote,
             },
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     let report = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
         .with_adaptive_fan_out(Arc::new(WidenToThree))
@@ -431,14 +418,15 @@ async fn commuting_steps_are_committed_from_their_actual_parent_projection() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Assumption),
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
         .unwrap()
         .run("main", &pipeline)
@@ -513,14 +501,15 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
     session.record(&claim);
     session.frontier = [thought.id.clone(), claim.id.clone()].into_iter().collect();
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Thought),
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     let reports = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
         .run_frontier("search", 1, &pipeline, |p| p.active.claims.len() as i64)
@@ -625,8 +614,8 @@ async fn producer_tool_calls_are_pinned_in_the_actum() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::InjectedBlock {
                 block: BlockType::Thought,
                 raw: serde_json::to_string(&Artifact::Thought(Thought {
@@ -638,9 +627,10 @@ async fn producer_tool_calls_are_pinned_in_the_actum() {
             PipelineNode::Block(BlockType::Test),
             PipelineNode::Block(BlockType::Evidence),
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     let report = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
         .run("main", &pipeline)
@@ -672,14 +662,15 @@ async fn composed_step_is_persisted_as_a_verifiable_pipeline_path() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Claim),
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     let composed = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
         .run_composed_step(ActId::root(), 7, &pipeline)
@@ -732,11 +723,12 @@ async fn reported_cost_over_ceiling_is_recorded_as_failure() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::Block(BlockType::Thought)],
-        budget: Budget::bounded(10, 10, Duration::from_secs(1)).unwrap(),
-        max_retries: 0,
-    };
+    let pipeline = ExecutablePipeline::new(
+        vec![PipelineNode::Block(BlockType::Thought)],
+        Budget::bounded(10, 10, Duration::from_secs(1)).unwrap(),
+        0,
+    )
+    .expect("valid pipeline");
 
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
@@ -804,11 +796,9 @@ async fn execution_and_human_injection_reject_unknown_branches() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::Block(BlockType::Thought)],
-        budget: budget(),
-        max_retries: 0,
-    };
+    let pipeline =
+        ExecutablePipeline::new(vec![PipelineNode::Block(BlockType::Thought)], budget(), 0)
+            .expect("valid pipeline");
     let error = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
         .run("typo", &pipeline)
@@ -835,14 +825,15 @@ async fn visibility_ablation_reproposes_seen_descendants_on_a_new_branch() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Claim),
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     Scheduler::new(&mut store, &mut session, producer.clone(), &cache)
         .unwrap()
         .run("main", &pipeline)
@@ -875,15 +866,16 @@ async fn visibility_ablation_removes_the_structural_reference_cone() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Claim),
             PipelineNode::Block(BlockType::Test),
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
         .unwrap()
         .run("main", &pipeline)
@@ -919,8 +911,8 @@ async fn visibility_ablation_reruns_aggregate_families() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::FanOut {
                 block: BlockType::Thought,
@@ -928,9 +920,10 @@ async fn visibility_ablation_reruns_aggregate_families() {
                 strategy: Strategy::Union,
             },
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     Scheduler::new(&mut store, &mut session, producer.clone(), &cache)
         .unwrap()
         .run("main", &pipeline)
@@ -962,15 +955,16 @@ async fn visibility_ablation_reproposes_thought_visible_suffix() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Decision),
             PipelineNode::Block(BlockType::Output),
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     Scheduler::new(&mut store, &mut session, producer.clone(), &cache)
         .unwrap()
         .run("main", &pipeline)
@@ -1165,8 +1159,8 @@ async fn replicated_subpipeline_calls_overlap_at_each_step() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![PipelineNode::FanOutPipeline {
+    let pipeline = ExecutablePipeline::new(
+        vec![PipelineNode::FanOutPipeline {
             nodes: vec![
                 PipelineNode::Block(BlockType::Thought),
                 PipelineNode::Block(BlockType::Decision),
@@ -1174,9 +1168,10 @@ async fn replicated_subpipeline_calls_overlap_at_each_step() {
             samples: 3,
             strategy: Strategy::Vote,
         }],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
         .unwrap()
         .run("main", &pipeline)
@@ -1201,8 +1196,8 @@ async fn adaptive_replica_calls_overlap() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::FanOut {
                 block: BlockType::Decision,
@@ -1210,9 +1205,10 @@ async fn adaptive_replica_calls_overlap() {
                 strategy: Strategy::Vote,
             },
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
         .unwrap()
         .with_adaptive_fan_out(Arc::new(WidenFromOne))
@@ -1257,8 +1253,8 @@ async fn composed_step_stops_at_a_control_artifact() {
         grounds: vec![],
     }))
     .unwrap();
-    let pipeline = ExecutablePipeline {
-        nodes: vec![
+    let pipeline = ExecutablePipeline::new(
+        vec![
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::InjectedBlock {
                 block: BlockType::Decision,
@@ -1269,9 +1265,10 @@ async fn composed_step_stops_at_a_control_artifact() {
                 raw: output,
             },
         ],
-        budget: budget(),
-        max_retries: 0,
-    };
+        budget(),
+        0,
+    )
+    .expect("valid pipeline");
 
     let run = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()

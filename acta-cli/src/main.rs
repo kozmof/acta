@@ -155,15 +155,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "run" => {
             let config: PipelineFile =
                 serde_json::from_slice(&fs::read(args.get(4).unwrap_or_else(|| usage()))?)?;
-            let pipeline = ExecutablePipeline {
-                nodes: config.nodes.into_iter().map(PipelineNode::Block).collect(),
-                budget: Budget::bounded(
+            let pipeline = ExecutablePipeline::new(
+                config.nodes.into_iter().map(PipelineNode::Block).collect(),
+                Budget::bounded(
                     config.max_acta,
                     config.cost_ceiling_micros,
                     Duration::from_millis(config.wall_clock_ms),
                 )?,
-                max_retries: config.max_retries,
-            };
+                config.max_retries,
+            )?;
             let branch = args.get(5).map(String::as_str).unwrap_or("main");
             let cache = InMemoryProposeCache::default();
             let backend = Arc::new(producer()?);
