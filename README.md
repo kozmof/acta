@@ -2,17 +2,6 @@
 
 Acta is a reasoning engine that records each step in an auditable trace. Pipelines produce typed, immutable artifacts. The trusted kernel validates them, folds them into projections, and stores them for replay.
 
-## Workspace architecture
-
-- `acta-core`: pure domain model, contracts, validation, integrity, folding, and deterministic render policy. No I/O or async runtime.
-- `acta-boundary`: producer interfaces, LLM adapters, parsing, and aggregation policies.
-- `acta-store`: memory and JSONL persistence, replay, snapshots, branches, merge, and rebase.
-- `acta-engine`: checked pipelines, scheduling, budgets, retries, fan-out, control flow, and ablation.
-- `acta-cli`: operational command-line interface.
-- `lector`: trace inspection utility.
-
-The dependency direction is `core <- store`, `core <- boundary`, and `store + boundary <- engine`. Historical context rendering lives in `acta-core`, so storage verification does not depend on a network or producer boundary.
-
 ## Core invariants
 
 - Every `Actum` is immutable and content-addressed.
@@ -41,17 +30,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-## Learning path
 
-1. Read `ActId`, `Actum`, `Artifact`, and `BlockType` in `acta-core`.
-2. Follow the block contracts into `validate`, `apply`, and `project`.
-3. Read `MemoryStore::validate_candidate` and memoized folding.
-4. Study symbolic pipeline validation and then `Scheduler::run`.
-5. Finish with aggregation, merge/rebase, and visibility ablation.
+## Pipeline
 
-## Pipeline-to-LLM guide
-
-# How an Acta Pipeline Calls an LLM
+### How a Pipeline Calls an LLM
 
 A normal pipeline is a sequence of typed block positions. Each `PipelineNode::Block` produces one successful actum by rendering the current trace into a prompt, calling the configured producer, parsing and validating its response, and committing the resulting artifact.
 
@@ -76,7 +58,7 @@ Thought → Claim → Test → Evidence → Decision → Output
 
 there is normally one LLM call per block. The artifact committed by one block becomes available to the render policy for later blocks.
 
-## 1. Pipeline validation happens first
+#### 1. Pipeline validation happens first
 
 Before any model call, Acta symbolically checks that the block contracts compose. Examples include:
 
@@ -89,9 +71,9 @@ Before any model call, Acta symbolically checks that the block contracts compose
 
 An ill-typed pipeline is rejected before tokens or model cost are spent.
 
-## 2. The projection is reconstructed at the cursor
+#### 2. The projection is reconstructed at the cursor
 
-For each block, the scheduler starts at the current branch cursor and replays its effective parent path:
+The scheduler starts at the current branch cursor and replays its effective parent path for each block.
 
 ```text
 projection = fold(apply, root_projection, effective(parent_path(cursor)))
@@ -99,7 +81,7 @@ projection = fold(apply, root_projection, effective(parent_path(cursor)))
 
 The projection is derived data. It is not a hidden conversation and is not passed directly to the model. It is used together with the addressed parent-path trace to select the material placed in `Context`.
 
-## 3. Rendering creates the Context
+#### 3. Rendering creates the Context
 
 The model receives a serialized `Context` with this shape:
 
@@ -139,9 +121,9 @@ Each exhibit contains:
 
 A `target_candidate` is legal for a reference-bearing field of the current block. Background material may inform the answer but is not necessarily a legal target.
 
-## 4. What material each block sees
+#### 4. What material each block sees
 
-Rendering is block-specific:
+Rendering is block-specific.
 
 | Producing | Selected prior material |
 |---|---|
@@ -157,11 +139,11 @@ Rendering is block-specific:
 | `Aggregate` | relevant trace material plus its sibling family |
 | `Output` | Decisions and Thoughts as background |
 
-Thoughts have no structural projection effect, so rendering is how their reasoning reaches every later block. They are always background rather than legal reference targets.
+Thoughts have no structural projection effect. Rendering is how their reasoning reaches every later block. They are always background rather than legal reference targets.
 
 The renderer can apply a token budget. A budget of `0` means no material limit. A positive budget uses an approximate four-UTF-8-bytes-per-token limit, prioritizing target candidates before background material.
 
-## 5. The literal LLM prompt
+#### 5. The literal LLM prompt
 
 `serialize` currently pretty-prints the entire `Context` as JSON. The actual untyped boundary is therefore:
 
@@ -207,7 +189,7 @@ A simplified Decision prompt looks like:
 
 The real `obligations` value is the complete generated JSON Schema, not the abbreviated example above.
 
-## 6. What the LLM must return
+#### 6. What the LLM must return
 
 The response must be valid JSON. It may use either of two forms.
 
@@ -240,7 +222,7 @@ Or a tagged `Artifact` envelope:
 
 If a tagged response names the wrong block, tag-coherence validation rejects it.
 
-## 7. Parsing and validation
+#### 7. Parsing and validation
 
 After the call, Acta:
 
@@ -259,7 +241,7 @@ After the call, Acta:
 
 The model proposes an artifact. It never edits the projection directly. Only the engine commits the validated artifact through `apply`.
 
-## 8. Success, failure, retries, and caching
+#### 8. Success, failure, retries, and caching
 
 On success, Acta records an immutable actum containing the artifact, parent, references, input hash, producer/model metadata, stage versions, cost, latency, and tool calls.
 
@@ -273,9 +255,9 @@ Normal non-fan-out proposals are cached by a key covering the block, input proje
 
 Fan-out samples carry sample indices and bypass normal cache reuse so the draws remain fresh. Replica calls can run concurrently, after which an `Aggregate` joins them.
 
-## 9. Paths that do not call the LLM
+#### 9. Paths that do not call the LLM
 
-Not every pipeline operation invokes a model:
+Not every pipeline operation invokes a model.
 
 - `InjectedBlock` decodes and validates pipeline-supplied JSON without an LLM call.
 - `Aggregate(vote)`, `Aggregate(rank)`, and `Aggregate(union)` compute their join in the engine.
