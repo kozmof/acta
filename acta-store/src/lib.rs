@@ -709,6 +709,39 @@ impl Session {
     pub fn root(&self) -> &Projection {
         &self.root
     }
+
+    /// Atomically replace a session file after its contents reach stable storage.
+    /// This prevents a crash during serialization or writing from truncating the
+    /// last usable session. Trace and session remain separate durability units.
+    pub fn save_atomic(&self, path: impl AsRef<Path>) -> Result<(), StoreError> {
+        let path = path.as_ref();
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("session");
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let temporary = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), nonce));
+        let result = (|| {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)?;
+            serde_json::to_writer_pretty(&mut file, self)?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+            std::fs::rename(&temporary, path)?;
+            File::open(parent)?.sync_all()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
+    }
     pub fn verify_version(&self) -> Result<(), String> {
         let v = apply_version();
         if self.apply_version == v {

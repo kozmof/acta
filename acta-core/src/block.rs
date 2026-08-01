@@ -58,4 +58,23 @@ impl BlockType {
             Self::Decision | Self::Aggregate | Self::Output => Role::Resolving,
         }
     }
+
+    /// Stable producer guidance for this block. Keeping this beside the
+    /// block's contracts prevents prompt construction and boundary callers
+    /// from silently describing the same move differently.
+    pub const fn instruction(self) -> &'static str {
+        match self {
+            Self::Thought => "Explore the current goal.",
+            Self::Hypothesis => "Propose a testable explanation.",
+            Self::Claim => "State a falsifiable claim.",
+            Self::Assumption => "Make a premise and scope explicit.",
+            Self::Critique => "Attack one exhibited active target.",
+            Self::CounterExample => "Give a concrete refuting instance.",
+            Self::Test => "Define a procedure and pass condition.",
+            Self::Evidence => "Record observation, provenance, and verdict.",
+            Self::Decision => "Commit a choice, rationale, resolved targets, and route.",
+            Self::Aggregate => "Join sibling artifacts.",
+            Self::Output => "Produce the final deliverable grounded in decisions.",
+        }
+    }
 }

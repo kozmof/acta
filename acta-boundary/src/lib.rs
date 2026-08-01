@@ -32,19 +32,7 @@ pub fn obligations(block: BlockType) -> serde_json::Value {
     block_schema(block)
 }
 pub fn instruction(b: BlockType) -> &'static str {
-    match b {
-        BlockType::Thought => "Explore the current goal.",
-        BlockType::Hypothesis => "Propose a testable explanation.",
-        BlockType::Claim => "State a falsifiable claim.",
-        BlockType::Assumption => "Make a premise and scope explicit.",
-        BlockType::Critique => "Attack one exhibited active target.",
-        BlockType::CounterExample => "Give a concrete refuting instance.",
-        BlockType::Test => "Define a procedure and pass condition.",
-        BlockType::Evidence => "Record observation, provenance, and verdict.",
-        BlockType::Decision => "Commit a choice, rationale, resolved targets, and route.",
-        BlockType::Aggregate => "Join sibling artifacts.",
-        BlockType::Output => "Produce the final deliverable grounded in decisions.",
-    }
+    b.instruction()
 }
 pub fn serialize_json(value: &serde_json::Value) -> String {
     serde_json::to_string(value).expect("serialize JSON")

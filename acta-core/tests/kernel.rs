@@ -14,6 +14,13 @@ fn vocabulary_is_fixed() {
 }
 
 #[test]
+fn every_block_has_centralized_nonempty_instruction() {
+    for block in BlockType::ALL {
+        assert!(!block.instruction().trim().is_empty());
+    }
+}
+
+#[test]
 fn act_id_clones_share_storage_without_changing_wire_format() {
     let original = ActId::from("abc");
     let cloned = original.clone();

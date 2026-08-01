@@ -27,7 +27,7 @@ fn load_session(path: &str) -> Result<Session, Box<dyn std::error::Error>> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 fn save_session(path: &str, session: &Session) -> Result<(), Box<dyn std::error::Error>> {
-    fs::write(path, serde_json::to_vec_pretty(session)?)?;
+    session.save_atomic(path)?;
     Ok(())
 }
 fn open_trace(path: &str, session: &Session) -> Result<JsonlStore, acta_store::StoreError> {

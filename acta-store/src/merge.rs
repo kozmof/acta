@@ -137,12 +137,32 @@ pub fn merge_conflicts(base: &Projection, left: &[Actum], right: &[Actum]) -> Ve
             }
             let left_first = applicable(base, left_actum);
             let right_first = applicable(base, right_actum);
-            let left_projection = apply_actum(base, left_actum).expect("revision handled above");
-            let right_projection = apply_actum(base, right_actum).expect("revision handled above");
+            let (Ok(left_projection), Ok(right_projection)) = (
+                apply_actum(base, left_actum),
+                apply_actum(base, right_actum),
+            ) else {
+                conflicts.push(MergeConflict {
+                    left: left_actum.id.clone(),
+                    right: right_actum.id.clone(),
+                    left_block,
+                    right_block,
+                });
+                continue;
+            };
             let right_after_left = applicable(&left_projection, right_actum);
             let left_after_right = applicable(&right_projection, left_actum);
-            let lr = apply_actum(&left_projection, right_actum).expect("revision handled above");
-            let rl = apply_actum(&right_projection, left_actum).expect("revision handled above");
+            let (Ok(lr), Ok(rl)) = (
+                apply_actum(&left_projection, right_actum),
+                apply_actum(&right_projection, left_actum),
+            ) else {
+                conflicts.push(MergeConflict {
+                    left: left_actum.id.clone(),
+                    right: right_actum.id.clone(),
+                    left_block,
+                    right_block,
+                });
+                continue;
+            };
             let overlaps = left_actum
                 .references
                 .iter()
@@ -208,10 +228,9 @@ pub fn merge_commuting_suffix<S: ActaStore>(
     let mut parent = onto_tip.clone();
     let mut committed = Vec::with_capacity(sources.len());
     for source in sources {
-        let artifact = source
-            .artifact
-            .clone()
-            .expect("filtered to artifact-bearing acta");
+        let Some(artifact) = source.artifact.clone() else {
+            continue;
+        };
         let context =
             acta_core::render_trace_budgeted(store, &projection, &parent, artifact.block(), 0)?;
         validate(

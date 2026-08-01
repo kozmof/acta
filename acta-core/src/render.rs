@@ -60,30 +60,12 @@ fn exhibit(projection: &Projection, block: BlockType, id: &ActId, artifact: &Art
     }
 }
 
-/// The prompt frame for a block, without material. Both render policies fill
-/// the same frame; only their exhibit selection differs.
-fn instruction(b: BlockType) -> &'static str {
-    match b {
-        BlockType::Thought => "Explore the current goal.",
-        BlockType::Hypothesis => "Propose a testable explanation.",
-        BlockType::Claim => "State a falsifiable claim.",
-        BlockType::Assumption => "Make a premise and scope explicit.",
-        BlockType::Critique => "Attack one exhibited active target.",
-        BlockType::CounterExample => "Give a concrete refuting instance.",
-        BlockType::Test => "Define a procedure and pass condition.",
-        BlockType::Evidence => "Record observation, provenance, and verdict.",
-        BlockType::Decision => "Commit a choice, rationale, resolved targets, and route.",
-        BlockType::Aggregate => "Join sibling artifacts.",
-        BlockType::Output => "Produce the final deliverable grounded in decisions.",
-    }
-}
-
 fn frame(projection: &Projection, block: BlockType) -> Context {
     Context {
         goal: projection.goal().to_owned(),
         move_: Move {
             block,
-            instruction: instruction(block).into(),
+            instruction: block.instruction().into(),
         },
         material: Vec::new(),
         obligations: block_schema(block),

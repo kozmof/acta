@@ -130,6 +130,24 @@ fn session_owns_serialized_snapshots() {
 }
 
 #[test]
+fn atomic_session_save_round_trips_and_leaves_no_temporary_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("session.json");
+    let mut session = Session::new("first");
+    session.save_atomic(&path).unwrap();
+    session.goal = "second".into();
+    session.save_atomic(&path).unwrap();
+
+    let decoded: Session = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(decoded.goal, "second");
+    let names = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec![std::ffi::OsString::from("session.json")]);
+}
+
+#[test]
 fn structural_ablation_is_branch_local() {
     let mut store = MemoryStore::new();
     let mut base = claim(ActId::root(), "base");
