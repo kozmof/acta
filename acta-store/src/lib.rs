@@ -373,12 +373,7 @@ impl MemoryStore {
         }
 
         let Artifact::Evidence(evidence) = artifact.delegated() else {
-            if own.is_empty() {
-                return Ok(());
-            }
-            return Err(StoreError::Provenance(
-                "successful tool effects require an Evidence artifact".into(),
-            ));
+            return Ok(());
         };
         let cited = evidence
             .source

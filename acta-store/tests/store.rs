@@ -2,6 +2,31 @@ use acta_core::*;
 use acta_store::*;
 use std::sync::Arc;
 
+#[test]
+fn non_evidence_artifacts_may_record_pinned_tool_calls() {
+    let mut store = MemoryStore::new();
+    let mut actum = Actum::success(
+        ActId::root(),
+        "tool-assisted-thought".into(),
+        Artifact::Thought(Thought {
+            text: "The pinned result informed this exploration.".into(),
+        }),
+        None,
+        Metadata {
+            tool_calls: vec![ToolCall {
+                id: "search-1".into(),
+                name: "search".into(),
+                input: "query".into(),
+                pinned_result: "result".into(),
+            }],
+            ..Metadata::default()
+        },
+        0,
+    );
+    append_fixture(&mut store, &mut actum);
+    assert_eq!(store.get(&actum.id).unwrap().metadata.tool_calls.len(), 1);
+}
+
 fn prepare_fixture<S: ActaStore>(store: &S, actum: &mut Actum) {
     let projection = if let Some(old) = &actum.supersedes {
         let projection = parent_path(store, &actum.parent)
