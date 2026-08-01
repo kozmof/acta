@@ -77,12 +77,8 @@ where
             .into_iter()
             .skip_while(|actum| actum.id != *target)
             .skip(1)
-            .map(|actum| {
-                self.store
-                    .share(&actum.id)
-                    .unwrap_or_else(|| Arc::new(actum.clone()))
-            })
-            .collect::<Vec<_>>();
+            .map(|actum| self.store.share_required(&actum.id))
+            .collect::<Result<Vec<_>, _>>()?;
         self.session.branch(new_branch, base.clone())?;
         let mut cursor = base.clone();
         let mut reproposed = Vec::new();

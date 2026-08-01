@@ -33,6 +33,11 @@ pub enum StoreError {
     MissingParent(ActId),
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
+    #[error("append failed ({write}) and rollback also failed ({rollback}); the trace may contain a torn record")]
+    Rollback {
+        write: std::io::Error,
+        rollback: std::io::Error,
+    },
     #[error("invalid JSONL: {0}")]
     Json(#[from] serde_json::Error),
     #[error("invalid actum envelope: {0}")]
@@ -70,6 +75,8 @@ pub enum StoreError {
     InputHashMismatch,
     #[error("artifact/tool provenance mismatch: {0}")]
     Provenance(String),
+    #[error("store could lend actum {0} but could not retain a shared handle to it")]
+    MissingShare(ActId),
 }
 /// Record a fold, dropping the whole memo first if it has hit its ceiling.
 /// Every entry is an optimization, so discarding them costs work and never
@@ -98,6 +105,13 @@ pub trait ActaStore: TraceView + ValidationView {
     /// or a merge holds its suffix across `&mut self` appends. Sharing lets
     /// them hold the same acta instead of copies of them.
     fn share(&self, id: &ActId) -> Option<Arc<Actum>>;
+    /// Retain a stored actum across a later mutable store operation. A store
+    /// that can lend an actum must also be able to share it; violating that
+    /// invariant is an error, never a reason to deep-copy the record.
+    fn share_required(&self, id: &ActId) -> Result<Arc<Actum>, StoreError> {
+        self.share(id)
+            .ok_or_else(|| StoreError::MissingShare(id.clone()))
+    }
     fn ids(&self) -> Vec<ActId>;
     fn children(&self, parent: &ActId) -> Vec<ActId>;
     fn heads(&self) -> Vec<ActId>;
@@ -580,6 +594,17 @@ impl JsonlStore {
         }
         Ok(Self { path, memory })
     }
+
+    #[cfg(unix)]
+    fn sync_parent_directory(&self) -> std::io::Result<()> {
+        let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
+        File::open(parent)?.sync_all()
+    }
+
+    #[cfg(not(unix))]
+    fn sync_parent_directory(&self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 impl TraceView for JsonlStore {
     fn get(&self, id: &ActId) -> Option<&Actum> {
@@ -612,6 +637,7 @@ impl ActaStore for JsonlStore {
         self.memory.validate_candidate(&actum)?;
         let mut encoded = serde_json::to_vec(&*actum)?;
         encoded.push(b'\n');
+        let created = !self.path.exists();
         let mut file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -619,9 +645,19 @@ impl ActaStore for JsonlStore {
             .open(&self.path)?;
         file.lock()?;
         let original_len = file.metadata()?.len();
-        if let Err(error) = file.write_all(&encoded).and_then(|()| file.sync_data()) {
-            let _ = file.set_len(original_len).and_then(|()| file.sync_data());
-            return Err(StoreError::Io(error));
+        let written = file.write_all(&encoded).and_then(|()| file.sync_data());
+        let durable = written.and_then(|()| {
+            if created {
+                self.sync_parent_directory()
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(write) = durable {
+            if let Err(rollback) = file.set_len(original_len).and_then(|()| file.sync_data()) {
+                return Err(StoreError::Rollback { write, rollback });
+            }
+            return Err(StoreError::Io(write));
         }
         self.memory.insert_indexed(actum);
         Ok(())

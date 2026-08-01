@@ -25,23 +25,23 @@ pub(crate) fn now_ms() -> u64 {
 
 #[async_trait]
 pub trait ProposeCache: Send + Sync {
-    async fn get(&self, key: &str) -> Option<StringProposal>;
-    async fn put(&self, key: String, value: StringProposal);
+    async fn get(&self, key: &str) -> Option<Arc<StringProposal>>;
+    async fn put(&self, key: String, value: Arc<StringProposal>);
 }
 
 #[derive(Default)]
-pub struct InMemoryProposeCache(Mutex<BTreeMap<String, StringProposal>>);
+pub struct InMemoryProposeCache(Mutex<BTreeMap<String, Arc<StringProposal>>>);
 
 #[async_trait]
 impl ProposeCache for InMemoryProposeCache {
-    async fn get(&self, key: &str) -> Option<StringProposal> {
+    async fn get(&self, key: &str) -> Option<Arc<StringProposal>> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(key)
             .cloned()
     }
-    async fn put(&self, key: String, value: StringProposal) {
+    async fn put(&self, key: String, value: Arc<StringProposal>) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

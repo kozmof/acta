@@ -23,16 +23,10 @@ fn suffix_after<S: ActaStore>(
             .map(|index| index + 1)
             .ok_or_else(|| MergeError::MissingBase(suffix_after.clone()))?
     };
-    // `share` reads the same map `parent_path` walked, so it always hits; the
-    // copy is an unreachable fallback that keeps this total.
     Ok(path[start..]
         .iter()
-        .map(|actum| {
-            store
-                .share(&actum.id)
-                .unwrap_or_else(|| Arc::new((*actum).clone()))
-        })
-        .collect())
+        .map(|actum| store.share_required(&actum.id))
+        .collect::<Result<_, _>>()?)
 }
 
 #[derive(Debug, thiserror::Error)]

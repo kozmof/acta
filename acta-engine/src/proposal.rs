@@ -93,7 +93,7 @@ where
                         }
                     };
                     match outcome {
-                        Ok(proposal) => proposal,
+                        Ok(proposal) => Arc::new(proposal),
                         Err(error) => {
                             let latency = prefetched_latency
                                 .unwrap_or_else(|| call_started.elapsed().as_millis() as u64);
@@ -136,11 +136,11 @@ where
                         reject,
                         with_effects(
                             &identity,
-                            Some(proposal.raw),
+                            Some(proposal.raw.clone()),
                             attempts as u64,
                             call_cost,
                             call_latency,
-                            proposal.tool_calls,
+                            proposal.tool_calls.clone(),
                         ),
                     )?;
                     return Err(super::EngineError::BudgetExhausted);
@@ -157,7 +157,9 @@ where
             match decoded {
                 Ok(artifact) => {
                     if memoizable {
-                        self.cache.put(input_hash.clone(), proposal.clone()).await;
+                        self.cache
+                            .put(input_hash.clone(), Arc::clone(&proposal))
+                            .await;
                     }
                     let actum = Arc::new(Actum::success(
                         parent,
@@ -172,7 +174,7 @@ where
                             attempts as u64,
                             call_cost,
                             call_latency,
-                            proposal.tool_calls,
+                            proposal.tool_calls.clone(),
                         ),
                         now_ms(),
                     ));
@@ -189,11 +191,11 @@ where
                         reject.clone(),
                         with_effects(
                             &identity,
-                            Some(proposal.raw),
+                            Some(proposal.raw.clone()),
                             attempts as u64,
                             call_cost,
                             call_latency,
-                            proposal.tool_calls,
+                            proposal.tool_calls.clone(),
                         ),
                     )?;
                     attempts += 1;
