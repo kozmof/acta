@@ -64,7 +64,10 @@ fn appendix_a_structural_effects_are_exhaustive() {
         &id("counter"),
         &Artifact::CounterExample(CounterExample {
             target: claim_id.clone(),
-            case: ConcreteCase { instance: "case".into(), contradiction: "contradicts target".into() },
+            case: ConcreteCase {
+                instance: "case".into(),
+                contradiction: "contradicts target".into(),
+            },
         }),
     );
     assert!(refuted.closed.refuted.contains(&claim_id));

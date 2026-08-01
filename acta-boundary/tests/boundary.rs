@@ -74,7 +74,9 @@ fn deterministic_union_combines_all_evidence_content() {
         Artifact::Evidence(Evidence {
             test: test.clone(),
             observation: observation.into(),
-            source: vec![EvidenceSource::Dataset { name: source.into() }],
+            source: vec![EvidenceSource::Dataset {
+                name: source.into(),
+            }],
             outcome: Outcome::Pass,
         })
     };

@@ -56,7 +56,10 @@ impl ContextProducer {
             }),
             BlockType::CounterExample => Artifact::CounterExample(CounterExample {
                 target: Self::target(context, &[BlockType::Claim, BlockType::Hypothesis])?,
-                case: ConcreteCase { instance: "case".into(), contradiction: "contradicts target".into() },
+                case: ConcreteCase {
+                    instance: "case".into(),
+                    contradiction: "contradicts target".into(),
+                },
             }),
             BlockType::Test => Artifact::Test(Test {
                 target: Self::target(context, &[BlockType::Claim, BlockType::Hypothesis])?,
@@ -66,7 +69,9 @@ impl ContextProducer {
             BlockType::Evidence => Artifact::Evidence(Evidence {
                 test: Self::target(context, &[BlockType::Test])?,
                 observation: "signal".into(),
-                source: vec![EvidenceSource::Dataset { name: "fixture".into() }],
+                source: vec![EvidenceSource::Dataset {
+                    name: "fixture".into(),
+                }],
                 outcome: match self.evidence_outcome {
                     Outcome::Fail | Outcome::Inconclusive
                         if self.evidence_calls.fetch_add(1, Ordering::SeqCst) > 0 =>
@@ -580,8 +585,7 @@ impl StringPropose for ToolRecordingProducer {
             }),
             other => return Err(ProduceError::Other(format!("unexpected block {other:?}"))),
         };
-        serde_json::to_string(&artifact)
-        .map_err(|error| ProduceError::Other(error.to_string()))
+        serde_json::to_string(&artifact).map_err(|error| ProduceError::Other(error.to_string()))
     }
     async fn propose_with_metadata(
         &self,
@@ -593,12 +597,19 @@ impl StringPropose for ToolRecordingProducer {
         Ok(StringProposal {
             raw: self.propose_str(prompt, sample).await?,
             cost_micros: 37,
-            tool_calls: if matches!(context.move_.block, BlockType::Thought | BlockType::Evidence) { vec![ToolCall {
-                id: "call-1".into(),
-                name: "calculator".into(),
-                input: "6 * 7".into(),
-                pinned_result: "42".into(),
-            }] } else { vec![] },
+            tool_calls: if matches!(
+                context.move_.block,
+                BlockType::Thought | BlockType::Evidence
+            ) {
+                vec![ToolCall {
+                    id: "call-1".into(),
+                    name: "calculator".into(),
+                    input: "6 * 7".into(),
+                    pinned_result: "42".into(),
+                }]
+            } else {
+                vec![]
+            },
         })
     }
 }

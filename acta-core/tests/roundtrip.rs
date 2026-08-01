@@ -25,7 +25,10 @@ fn every_fiber_round_trips() {
         }),
         Artifact::CounterExample(CounterExample {
             target: id.clone(),
-            case: ConcreteCase { instance: "c".into(), contradiction: "contradicts target".into() },
+            case: ConcreteCase {
+                instance: "c".into(),
+                contradiction: "contradicts target".into(),
+            },
         }),
         Artifact::Test(Test {
             target: id.clone(),

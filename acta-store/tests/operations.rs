@@ -205,7 +205,10 @@ fn rebase_rejects_artifact_invalid_on_destination() {
         "counter".into(),
         Artifact::CounterExample(CounterExample {
             target: base.id.clone(),
-            case: ConcreteCase { instance: "case".into(), contradiction: "contradicts target".into() },
+            case: ConcreteCase {
+                instance: "case".into(),
+                contradiction: "contradicts target".into(),
+            },
         }),
         None,
         Metadata::default(),
@@ -409,7 +412,9 @@ fn commuting_evidence_merges_with_its_pending_test_visible() {
         Artifact::Evidence(Evidence {
             test: test.id.clone(),
             observation: "yes".into(),
-            source: vec![EvidenceSource::Dataset { name: "source".into() }],
+            source: vec![EvidenceSource::Dataset {
+                name: "source".into(),
+            }],
             outcome: Outcome::Pass,
         }),
         None,
@@ -487,7 +492,9 @@ fn evaluation_reports_trace_stage_reference_and_branch_metrics() {
         Artifact::Evidence(Evidence {
             test: test.id.clone(),
             observation: "green".into(),
-            source: vec![EvidenceSource::Dataset { name: "fixture".into() }],
+            source: vec![EvidenceSource::Dataset {
+                name: "fixture".into(),
+            }],
             outcome: Outcome::Pass,
         }),
         None,
@@ -791,7 +798,9 @@ fn commuting_evidence_that_consumes_the_same_pending_test_conflicts() {
             Artifact::Evidence(Evidence {
                 test: test.id.clone(),
                 observation: "observed".into(),
-                source: vec![EvidenceSource::Dataset { name: "source".into() }],
+                source: vec![EvidenceSource::Dataset {
+                    name: "source".into(),
+                }],
                 outcome,
             }),
             None,

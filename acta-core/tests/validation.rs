@@ -142,10 +142,7 @@ fn counterexample_requires_a_concrete_instance_and_contradiction() {
     let error = validate(
         &artifact,
         BlockType::CounterExample,
-        &context(
-            BlockType::CounterExample,
-            vec![(target, BlockType::Claim)],
-        ),
+        &context(BlockType::CounterExample, vec![(target, BlockType::Claim)]),
         &projection,
         &view,
         &ActId::root(),
