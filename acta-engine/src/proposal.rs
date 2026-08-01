@@ -2,9 +2,14 @@
 //! deterministic injection that skips it, and the prefetch that overlaps
 //! independent calls.
 
-use crate::scheduler::{now_ms, with_effects, PrefetchedProposal, ProposeCache, Scheduler};
-use acta_boundary::{encode, human_artifact, parse_raw, render_trace_budgeted, StringPropose};
-use acta_core::*;
+use crate::scheduler::{
+    into_effects, now_ms, with_effects, PrefetchedProposal, ProposeCache, Scheduler,
+};
+use acta_boundary::{encode, human_artifact, render_trace_budgeted, StringPropose};
+use acta_core::{
+    decode_and_validate, identified, ActId, Actum, Artifact, BlockType, Context, InputKind,
+    Metadata, ProducerKind, Projection, Reject, ValidationView,
+};
 use acta_store::ActaStore;
 use std::sync::Arc;
 use std::time::Instant;
@@ -34,7 +39,7 @@ where
         initial_retry_count: usize,
         max_retries: usize,
         budget: &super::Budget,
-    ) -> Result<Actum, super::EngineError> {
+    ) -> Result<Arc<Actum>, super::EngineError> {
         let mut attempts = initial_retry_count;
         let final_attempt = initial_retry_count + max_retries;
         loop {
@@ -141,19 +146,28 @@ where
                     return Err(super::EngineError::BudgetExhausted);
                 }
             }
-            let decoded = decode_proposal(&proposal.raw, block, &context, &projection, self.store, &parent);
+            let decoded = decode_proposal(
+                &proposal.raw,
+                block,
+                &context,
+                &projection,
+                self.store,
+                &parent,
+            );
             match decoded {
                 Ok(artifact) => {
                     if memoizable {
                         self.cache.put(input_hash.clone(), proposal.clone()).await;
                     }
-                    let actum = Actum::success(
+                    let actum = Arc::new(Actum::success(
                         parent,
                         input_hash,
                         artifact,
                         None,
-                        with_effects(
-                            &identity,
+                        // Terminal: the identity is not needed for another
+                        // attempt, so it is moved rather than copied.
+                        into_effects(
+                            identity,
                             None,
                             attempts as u64,
                             call_cost,
@@ -161,8 +175,8 @@ where
                             proposal.tool_calls,
                         ),
                         now_ms(),
-                    );
-                    self.store.append(actum.clone())?;
+                    ));
+                    self.store.append(Arc::clone(&actum))?;
                     self.session.record(&actum);
                     self.successful += 1;
                     return Ok(actum);
@@ -203,7 +217,7 @@ where
         block: BlockType,
         raw: &str,
         budget: &super::Budget,
-    ) -> Result<Actum, super::EngineError> {
+    ) -> Result<Arc<Actum>, super::EngineError> {
         self.gate(budget)?;
         let projection = acta_store::replay_checked(self.session, self.store, &parent)
             .map_err(|error| super::EngineError::System(error.to_string()))?;
@@ -224,8 +238,15 @@ where
         );
         match human_artifact(raw, block, &context, &projection, self.store, &parent) {
             Ok((artifact, _)) => {
-                let actum = Actum::success(parent, input_hash, artifact, None, metadata, now_ms());
-                self.store.append(actum.clone())?;
+                let actum = Arc::new(Actum::success(
+                    parent,
+                    input_hash,
+                    artifact,
+                    None,
+                    metadata,
+                    now_ms(),
+                ));
+                self.store.append(Arc::clone(&actum))?;
                 self.session.record(&actum);
                 self.successful += 1;
                 Ok(actum)
@@ -343,7 +364,8 @@ where
 
 /// Parse, decode, and validate one raw completion. Shared by every producer
 /// path so a proposal, a fan-out draw, and a synthesis join all reject the
-/// same strings for the same reasons.
+/// same strings for the same reasons — and delegating to the kernel keeps
+/// those reasons identical to a human injection's and a store re-validation's.
 pub(crate) fn decode_proposal<V: ValidationView>(
     raw: &str,
     block: BlockType,
@@ -352,12 +374,5 @@ pub(crate) fn decode_proposal<V: ValidationView>(
     view: &V,
     parent: &ActId,
 ) -> Result<Artifact, Reject> {
-    let value = parse_raw(raw).map_err(|error| Reject {
-        rule: "parse.json".into(),
-        field: "$".into(),
-        detail: error.to_string(),
-    })?;
-    let artifact = decode_value(value, block)?;
-    validate(&artifact, block, context, projection, view, parent)?;
-    Ok(artifact)
+    decode_and_validate(raw, block, context, projection, view, parent)
 }

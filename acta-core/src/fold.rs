@@ -78,21 +78,48 @@ pub fn project_at<V: TraceView>(
         .fold(root.clone(), |p, a| apply_effective_actum(&p, a));
     Ok(mark_superseded(&projection, superseded))
 }
-pub fn structural_cone<V: TraceView>(view: &V, all: &[ActId], target: &ActId) -> BTreeSet<ActId> {
-    let mut cone = BTreeSet::from([target.clone()]);
-    loop {
-        let before = cone.len();
-        for id in all {
-            if let Some(a) = view.get(id) {
-                if a.references.iter().any(|r| cone.contains(r)) {
-                    cone.insert(id.clone());
-                }
+/// Index each actum by the ids it cites, so a cone can be grown by worklist
+/// instead of by rescanning every candidate until a fixpoint settles.
+pub(crate) fn referrers<'a, V: TraceView>(
+    view: &'a V,
+    all: &'a [ActId],
+) -> BTreeMap<&'a ActId, Vec<&'a ActId>> {
+    let mut index: BTreeMap<&ActId, Vec<&ActId>> = BTreeMap::new();
+    for id in all {
+        if let Some(actum) = view.get(id) {
+            for reference in &actum.references {
+                index.entry(reference).or_default().push(id);
             }
         }
-        if cone.len() == before {
-            return cone;
+    }
+    index
+}
+
+/// Grow `cone` from `target` by following `edges` to a fixpoint. Each actum is
+/// dequeued once and its dependents are visited once, so the walk is linear in
+/// (acta + citations) rather than quadratic in a rescanning fixpoint.
+pub fn reachable(target: &ActId, mut edges: impl FnMut(&ActId) -> Vec<ActId>) -> BTreeSet<ActId> {
+    let mut cone = BTreeSet::from([target.clone()]);
+    let mut worklist = vec![target.clone()];
+    while let Some(current) = worklist.pop() {
+        for dependent in edges(&current) {
+            if cone.insert(dependent.clone()) {
+                worklist.push(dependent);
+            }
         }
     }
+    cone
+}
+
+/// Every actum that directly or transitively cites `target`, plus `target`.
+pub fn structural_cone<V: TraceView>(view: &V, all: &[ActId], target: &ActId) -> BTreeSet<ActId> {
+    let index = referrers(view, all);
+    reachable(target, |id| {
+        index
+            .get(id)
+            .map(|dependents| dependents.iter().map(|id| (*id).clone()).collect())
+            .unwrap_or_default()
+    })
 }
 pub fn project_ablated<V: TraceView>(
     view: &V,
@@ -111,16 +138,6 @@ pub fn project_ablated<V: TraceView>(
         .filter(|a| !cone.contains(&a.id) && !superseded.contains(&a.id))
         .fold(root.clone(), |p, a| apply_effective_actum(&p, a));
     Ok(mark_superseded(&projection, superseded))
-}
-pub fn vote_winner(distribution: &BTreeMap<ActId, String>) -> Option<&str> {
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for outcome in distribution.values() {
-        *counts.entry(outcome).or_default() += 1;
-    }
-    counts
-        .into_iter()
-        .max_by(|left, right| left.1.cmp(&right.1).then_with(|| right.0.cmp(left.0)))
-        .map(|(outcome, _)| outcome)
 }
 /// Which siblings changed the outcome of a `Vote`. Delegates to
 /// [`crate::analyze_vote`] so there is one leave-one-out implementation; a

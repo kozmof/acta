@@ -2,37 +2,35 @@ mod openai_compatible;
 mod producers;
 mod render;
 mod string_boundary;
-use acta_core::*;
+
+use acta_core::{
+    block_schema, canonical_hash, vote_winner, ActId, Aggregate, Artifact, BlockType, Context,
+    ProducerKind, Strategy, ToolCall,
+};
 use async_trait::async_trait;
-pub use openai_compatible::*;
-pub use producers::*;
-pub use render::*;
-use schemars::schema_for;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::Mutex,
 };
-pub use string_boundary::*;
 
+pub use openai_compatible::{OpenAiCompatibleBackend, TokenPricing};
+pub use producers::{
+    aggregate_rank, aggregate_union, analyze_pivotality, human_artifact, parse, PivotalityAnalysis,
+};
+pub use render::{
+    extend_with_siblings, render_trace_budgeted, render_trace_versioned, RenderTraceError,
+    UnsupportedRenderPolicy, PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION,
+    VALIDATE_VERSION,
+};
+pub use string_boundary::{
+    encode, parse_raw, CompletionBackend, StandardLlmBlocks, StringProposal, StringPropose,
+};
+
+/// The schema a producer must satisfy for `block`. This is the same schema
+/// `apply_version` hashes, so what a prompt demands and what the fold's
+/// identity covers cannot describe different shapes.
 pub fn obligations(block: BlockType) -> serde_json::Value {
-    macro_rules! s {
-        ($t:ty) => {
-            serde_json::to_value(schema_for!($t)).expect("schema")
-        };
-    }
-    match block {
-        BlockType::Thought => s!(Thought),
-        BlockType::Hypothesis => s!(Hypothesis),
-        BlockType::Claim => s!(Claim),
-        BlockType::Assumption => s!(Assumption),
-        BlockType::Critique => s!(Critique),
-        BlockType::CounterExample => s!(CounterExample),
-        BlockType::Test => s!(Test),
-        BlockType::Evidence => s!(Evidence),
-        BlockType::Decision => s!(Decision),
-        BlockType::Aggregate => s!(Aggregate),
-        BlockType::Output => s!(Output),
-    }
+    block_schema(block)
 }
 pub fn instruction(b: BlockType) -> &'static str {
     match b {

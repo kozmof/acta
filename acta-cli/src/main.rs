@@ -1,5 +1,7 @@
 use acta_boundary::{OpenAiCompatibleBackend, StandardLlmBlocks, TokenPricing};
-use acta_core::*;
+use acta_core::{
+    diff_projection, project_ablated, structural_cone, ActId, Artifact, BlockType, TraceView,
+};
 use acta_engine::{Budget, ExecutablePipeline, InMemoryProposeCache, PipelineNode, Scheduler};
 use acta_store::{ActaStore, JsonlStore, Session};
 use serde::Deserialize;
@@ -112,14 +114,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Acta are already durable in the trace, so the session index is
             // persisted whether or not the run succeeded: dropping it on error
             // would leave committed acta that no branch can address.
-            let outcome = Scheduler::new(&mut store, &mut session, backend, &cache)
+            let outcome = Scheduler::new(&mut store, &mut session, backend, &cache)?
                 .run_visibility_ablation(&tip, &target, branch, &budget, 1)
                 .await;
             save_session(session_path, &session)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&outcome?.reproposed)?
-            );
+            println!("{}", serde_json::to_string_pretty(&outcome?.reproposed)?);
         }
         "diff" => {
             let before = acta_store::replay_checked(&session, &store, &id(args.get(4)))?;
@@ -168,7 +167,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let branch = args.get(5).map(String::as_str).unwrap_or("main");
             let cache = InMemoryProposeCache::default();
             let backend = Arc::new(producer()?);
-            let outcome = Scheduler::new(&mut store, &mut session, backend, &cache)
+            let outcome = Scheduler::new(&mut store, &mut session, backend, &cache)?
                 .run(branch, &pipeline)
                 .await;
             save_session(session_path, &session)?;

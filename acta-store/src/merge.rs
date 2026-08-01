@@ -4,6 +4,36 @@ use acta_core::{
     FoldError, InputKind, Metadata, ProducerKind, Projection, Reject,
 };
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// The suffix to recommit, taken as shares so that releasing the read borrow
+/// of the store — which the `&mut` append loop below requires — does not deep
+/// -copy every artifact on the path.
+fn suffix_after<S: ActaStore>(
+    store: &S,
+    suffix_tip: &ActId,
+    suffix_after: &ActId,
+) -> Result<Vec<Arc<Actum>>, MergeError> {
+    let path = parent_path(store, suffix_tip)?;
+    let start = if suffix_after == &ActId::root() {
+        0
+    } else {
+        path.iter()
+            .position(|actum| &actum.id == suffix_after)
+            .map(|index| index + 1)
+            .ok_or_else(|| MergeError::MissingBase(suffix_after.clone()))?
+    };
+    // `share` reads the same map `parent_path` walked, so it always hits; the
+    // copy is an unreachable fallback that keeps this total.
+    Ok(path[start..]
+        .iter()
+        .map(|actum| {
+            store
+                .share(&actum.id)
+                .unwrap_or_else(|| Arc::new((*actum).clone()))
+        })
+        .collect())
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum MergeError {
@@ -36,7 +66,7 @@ pub struct MergeConflict {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RebaseResult {
     pub projection: Projection,
-    pub acta: Vec<Actum>,
+    pub acta: Vec<Arc<Actum>>,
 }
 
 /// Validate and commit a suffix on a new parent, remapping references to
@@ -48,23 +78,11 @@ pub fn rebase<S: ActaStore>(
     suffix_tip: &ActId,
     suffix_after: &ActId,
 ) -> Result<RebaseResult, MergeError> {
-    let suffix = parent_path(store, suffix_tip)?
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    let start = if suffix_after == &ActId::root() {
-        0
-    } else {
-        suffix
-            .iter()
-            .position(|actum| &actum.id == suffix_after)
-            .map(|index| index + 1)
-            .ok_or_else(|| MergeError::MissingBase(suffix_after.clone()))?
-    };
+    let suffix = self::suffix_after(store, suffix_tip, suffix_after)?;
     let mut parent = onto_tip.clone();
     let mut remapped = BTreeMap::new();
     let mut committed = Vec::new();
-    for source in &suffix[start..] {
+    for source in &suffix {
         let Some(original) = &source.artifact else {
             continue;
         };
@@ -89,15 +107,15 @@ pub fn rebase<S: ActaStore>(
             &context,
             &("rebase", &source.id),
         );
-        let actum = Actum::success(
+        let actum = Arc::new(Actum::success(
             parent.clone(),
             input_hash,
             artifact,
             None,
             metadata,
             source.timestamp_ms,
-        );
-        store.append(actum.clone())?;
+        ));
+        store.append(Arc::clone(&actum))?;
         onto = apply_actum(&onto, &actum)?;
         remapped.insert(source.id.clone(), actum.id.clone());
         parent = actum.id.clone();
@@ -181,37 +199,26 @@ pub fn merge_commuting_suffix<S: ActaStore>(
     onto_tip: &ActId,
     suffix_tip: &ActId,
     suffix_after: &ActId,
-) -> Result<Vec<Actum>, MergeError> {
-    let suffix = parent_path(store, suffix_tip)?;
-    let start = if suffix_after == &ActId::root() {
-        0
-    } else {
-        suffix
-            .iter()
-            .position(|actum| &actum.id == suffix_after)
-            .map(|index| index + 1)
-            .ok_or_else(|| MergeError::MissingBase(suffix_after.clone()))?
-    };
-    let artifacts = suffix[start..]
+) -> Result<Vec<Arc<Actum>>, MergeError> {
+    let suffix = self::suffix_after(store, suffix_tip, suffix_after)?;
+    // Only the artifact-bearing acta are recommitted; a failure is a fold
+    // no-op and carries nothing to replay.
+    let sources = suffix
         .iter()
-        .filter_map(|actum| {
-            actum
-                .artifact
-                .clone()
-                .map(|artifact| (actum.id.clone(), artifact))
-        })
+        .filter(|actum| actum.artifact.is_some())
         .collect::<Vec<_>>();
-    if let Some((id, _)) = artifacts
-        .iter()
-        .find(|(_, artifact)| !artifact.block().commutes())
-    {
-        return Err(MergeError::NonCommuting(id.clone()));
+    if let Some(source) = sources.iter().find(|actum| !actum.block_type().commutes()) {
+        return Err(MergeError::NonCommuting(source.id.clone()));
     }
 
     let mut projection = acta_core::project(store, root, onto_tip)?;
     let mut parent = onto_tip.clone();
-    let mut committed = Vec::with_capacity(artifacts.len());
-    for (source_id, artifact) in artifacts {
+    let mut committed = Vec::with_capacity(sources.len());
+    for source in sources {
+        let artifact = source
+            .artifact
+            .clone()
+            .expect("filtered to artifact-bearing acta");
         let context =
             acta_boundary::render_trace_budgeted(store, &projection, &parent, artifact.block(), 0)?;
         validate(
@@ -222,9 +229,9 @@ pub fn merge_commuting_suffix<S: ActaStore>(
             store,
             &parent,
         )
-        .map_err(|source| MergeError::Invalid {
-            actum: source_id.clone(),
-            source,
+        .map_err(|reject| MergeError::Invalid {
+            actum: source.id.clone(),
+            source: reject,
         })?;
         let (metadata, input_hash) = identified(
             Metadata {
@@ -236,10 +243,12 @@ pub fn merge_commuting_suffix<S: ActaStore>(
             artifact.block(),
             &projection,
             &context,
-            &("commuting-merge", &source_id),
+            &("commuting-merge", &source.id),
         );
-        let actum = Actum::success(parent, input_hash, artifact, None, metadata, 0);
-        store.append(actum.clone())?;
+        let actum = Arc::new(Actum::success(
+            parent, input_hash, artifact, None, metadata, 0,
+        ));
+        store.append(Arc::clone(&actum))?;
         projection = apply_actum(&projection, &actum)?;
         parent = actum.id.clone();
         committed.push(actum);

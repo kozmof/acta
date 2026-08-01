@@ -1,6 +1,7 @@
 use acta_core::*;
 use acta_store::*;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 fn append_fixture<S: ActaStore>(store: &mut S, actum: &mut Actum) {
     let projection = if let Some(old) = &actum.supersedes {
@@ -69,7 +70,7 @@ fn append_fixture<S: ActaStore>(store: &mut S, actum: &mut Actum) {
             actum.timestamp_ms,
         ),
     };
-    store.append(actum.clone()).unwrap();
+    store.append(Arc::new(actum.clone())).unwrap();
 }
 
 fn claim(parent: ActId, statement: &str) -> Actum {
@@ -456,7 +457,7 @@ fn serialized_envelope_exposes_and_verifies_block_tag() {
     let mut value = serde_json::to_value(valid).unwrap();
     value["block"] = serde_json::json!("thought");
     let corrupted: Actum = serde_json::from_value(value).unwrap();
-    let error = MemoryStore::new().append(corrupted).unwrap_err();
+    let error = MemoryStore::new().append(Arc::new(corrupted)).unwrap_err();
     assert!(matches!(
         error,
         StoreError::Integrity(IntegrityError::BlockMismatch)
@@ -594,6 +595,15 @@ impl TraceView for CorruptView {
     }
 }
 
+impl ValidationView for CorruptView {
+    fn block_of(&self, id: &ActId) -> Option<BlockType> {
+        self.get(id).map(Actum::block_type)
+    }
+    fn parent_of(&self, id: &ActId) -> Option<&ActId> {
+        self.get(id).map(|actum| &actum.parent)
+    }
+}
+
 #[test]
 fn replay_rejects_corrupt_actum_envelopes() {
     let mut actum = Actum::success(
@@ -714,6 +724,14 @@ fn replay_rejects_missing_supersedes_target() {
     impl TraceView for View {
         fn get(&self, id: &ActId) -> Option<&Actum> {
             self.0.get(id)
+        }
+    }
+    impl ValidationView for View {
+        fn block_of(&self, id: &ActId) -> Option<BlockType> {
+            self.get(id).map(Actum::block_type)
+        }
+        fn parent_of(&self, id: &ActId) -> Option<&ActId> {
+            self.get(id).map(|actum| &actum.parent)
         }
     }
 

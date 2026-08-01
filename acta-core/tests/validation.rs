@@ -218,7 +218,7 @@ fn evidence_requires_typed_nonempty_unique_provenance() {
 #[test]
 fn rejects_malformed_enum_and_tag() {
     let raw = r#"{"block":"evidence","payload":{"test":"x","observation":"o","source":"s","outcome":"maybe"}}"#;
-    let error = parse_and_validate(
+    let error = decode_and_validate(
         raw,
         BlockType::Evidence,
         &context(BlockType::Evidence, vec![]),

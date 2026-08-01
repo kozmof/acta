@@ -99,6 +99,7 @@ async fn injected_thought_reaches_decision_without_a_model_call() {
         max_retries: 0,
     };
     let report = Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await
         .unwrap();
@@ -133,6 +134,7 @@ async fn malformed_injection_records_a_failure_and_errors() {
         max_retries: 0,
     };
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await;
 
@@ -200,6 +202,7 @@ async fn ablation_removes_injection_that_references_the_target() {
         max_retries: 0,
     };
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .unwrap()
         .run("main", &prefix)
         .await
         .unwrap();
@@ -219,13 +222,14 @@ async fn ablation_removes_injection_that_references_the_target() {
     metadata.input_identity = Some(InputIdentity::new(InputKind::Injected, &context, &raw));
     let input_hash = acta_core::input_hash(BlockType::Test, &projection, &metadata).unwrap();
     let injected = Actum::success(claim.clone(), input_hash, artifact, None, metadata, 1);
-    store.append(injected.clone()).unwrap();
+    store.append(Arc::new(injected.clone())).unwrap();
     session.record(&injected);
     acta_store::advance_branch(&mut session, "main", &injected);
     let original_tip = session.branches["main"].clone();
     let thought = store.get(&claim).unwrap().parent.clone();
 
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_visibility_ablation(&original_tip, &claim, "without-claim", &budget(), 0)
         .await
         .unwrap();
@@ -249,6 +253,7 @@ async fn visibility_ablation_refuses_to_replace_a_human_with_the_configured_mode
         max_retries: 0,
     };
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await
         .unwrap();
@@ -263,6 +268,7 @@ async fn visibility_ablation_refuses_to_replace_a_human_with_the_configured_mode
     .unwrap();
     let human = inject_human(&mut store, &mut session, "main", BlockType::Decision, &raw).unwrap();
     let error = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_visibility_ablation(&human.id, &thought, "without-thought", &budget(), 0)
         .await
         .unwrap_err();

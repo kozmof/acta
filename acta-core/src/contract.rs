@@ -106,6 +106,21 @@ impl BlockType {
         }
     }
 
+    /// The single material an instance of this block carries once committed —
+    /// the same fact as [`Self::produces`], in the shape a renderer needs when
+    /// it is holding one artifact and asking "does this block want to see it?"
+    ///
+    /// The render policy consumes this so that what a prompt exhibits is
+    /// derived from the same table the pipeline type-checker consults, rather
+    /// than restated beside it. A block that supplies nothing is never
+    /// exhibited as material for a block with a precondition.
+    pub const fn supplies(self) -> Option<Material> {
+        match self.produces() {
+            [material] => Some(*material),
+            _ => None,
+        }
+    }
+
     /// Material a successful instance of this block may destroy. A `Critique`
     /// can be Fatal and an `Evidence` verdict consumes its test, so no later
     /// block may assume these survived.
@@ -148,11 +163,9 @@ impl BlockType {
                 types: &[Self::Decision],
                 live: None,
             },
-            Self::Thought
-            | Self::Hypothesis
-            | Self::Claim
-            | Self::Assumption
-            | Self::Aggregate => TargetContract::NONE,
+            Self::Thought | Self::Hypothesis | Self::Claim | Self::Assumption | Self::Aggregate => {
+                TargetContract::NONE
+            }
         }
     }
 }
@@ -238,6 +251,25 @@ mod tests {
                     "{block:?} invalidates {lost:?}, which no block produces"
                 );
             }
+        }
+    }
+
+    /// `supplies` collapses `produces` to a single material for the renderer.
+    /// That is only faithful while no block produces two things at once; if
+    /// one ever does, the render policy would silently stop exhibiting it.
+    #[test]
+    fn no_block_produces_more_material_than_supplies_can_report() {
+        for block in BlockType::ALL {
+            assert!(
+                block.produces().len() <= 1,
+                "{block:?} produces {:?}; `supplies` can only report one",
+                block.produces()
+            );
+            assert_eq!(
+                block.supplies().is_some(),
+                !block.produces().is_empty(),
+                "{block:?}"
+            );
         }
     }
 

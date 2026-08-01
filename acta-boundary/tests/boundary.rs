@@ -15,23 +15,100 @@ impl ValidationView for View {
     }
 }
 
+/// A minimal ancestor path, which is what the one render policy reads from.
+#[derive(Default)]
+struct Trace {
+    acta: BTreeMap<ActId, Actum>,
+}
+impl TraceView for Trace {
+    fn get(&self, id: &ActId) -> Option<&Actum> {
+        self.acta.get(id)
+    }
+}
+impl Trace {
+    /// Commit `artifact` at `parent` and return the new tip.
+    fn push(&mut self, parent: ActId, artifact: Artifact) -> ActId {
+        let actum = Actum::success(
+            parent,
+            "input".into(),
+            artifact,
+            None,
+            Metadata::default(),
+            0,
+        );
+        let id = actum.id.clone();
+        self.acta.insert(id.clone(), actum);
+        id
+    }
+}
+
+/// Commit `artifact` and fold it, returning everything a render needs.
+fn one_actum_trace(artifact: Artifact) -> (Trace, ActId, Projection) {
+    let mut trace = Trace::default();
+    let id = trace.push(ActId::root(), artifact.clone());
+    let projection = apply(&Projection::new("goal"), &id, &artifact);
+    (trace, id, projection)
+}
+
 #[test]
 fn render_selects_active_target_candidates() {
-    let id = ActId("claim".into());
-    let p = apply(
-        &Projection::new("goal"),
-        &id,
-        &Artifact::Claim(Claim {
-            statement: "statement".into(),
-            refuted_by: "counter".into(),
-        }),
-    );
-    let context = render_active(&p, BlockType::Critique);
+    let (trace, id, projection) = one_actum_trace(Artifact::Claim(Claim {
+        statement: "statement".into(),
+        refuted_by: "counter".into(),
+    }));
+    let context = render_trace_budgeted(&trace, &projection, &id, BlockType::Critique, 0).unwrap();
     assert_eq!(context.material.len(), 1);
     assert_eq!(context.material[0].id, id);
     assert_eq!(context.material[0].role, ExhibitRole::TargetCandidate);
     assert!(context.obligations.is_object());
     assert!(serialize(&context).contains("statement"));
+}
+
+/// A block's precondition is what decides its prompt material, so every
+/// exhibited artifact must supply something that precondition names. This is
+/// the property `relevant` is derived from; asserting it here keeps the
+/// derivation honest against the concrete render.
+#[test]
+fn rendered_material_always_satisfies_the_blocks_precondition() {
+    for block in BlockType::ALL {
+        let required = block.requires();
+        if required.is_empty() {
+            continue;
+        }
+        for candidate in [
+            Artifact::Claim(Claim {
+                statement: "s".into(),
+                refuted_by: "r".into(),
+            }),
+            Artifact::Hypothesis(Hypothesis {
+                explanation: "e".into(),
+                predicts: "p".into(),
+            }),
+            Artifact::Assumption(Assumption {
+                premise: "p".into(),
+                scope: "s".into(),
+            }),
+            Artifact::Test(Test {
+                target: ActId::root(),
+                procedure: "p".into(),
+                pass_condition: "c".into(),
+            }),
+        ] {
+            let (trace, id, projection) = one_actum_trace(candidate.clone());
+            let context = render_trace_budgeted(&trace, &projection, &id, block, 0).unwrap();
+            let shown = !context.material.is_empty();
+            let supplies_what_it_needs = candidate
+                .block()
+                .supplies()
+                .is_some_and(|material| required.contains(&material));
+            assert_eq!(
+                shown,
+                supplies_what_it_needs,
+                "{block:?} requires {required:?}; showing {:?} was wrong",
+                candidate.block()
+            );
+        }
+    }
 }
 
 #[test]
@@ -41,7 +118,14 @@ fn human_injection_uses_the_same_validation_path() {
         refuted_by: "counter".into(),
     }))
     .unwrap();
-    let context = render_active(&Projection::new("goal"), BlockType::Claim);
+    let context = render_trace_budgeted(
+        &Trace::default(),
+        &Projection::new("goal"),
+        &ActId::root(),
+        BlockType::Claim,
+        0,
+    )
+    .unwrap();
     let (artifact, metadata) = human_artifact(
         &raw,
         BlockType::Claim,
@@ -102,14 +186,14 @@ fn deterministic_union_combines_all_evidence_content() {
 
 #[test]
 fn budgeted_render_limits_material_and_preserves_target_priority() {
-    let target = ActId("target".into());
     let claim = Artifact::Claim(Claim {
         statement: "important".into(),
         refuted_by: "counter".into(),
     });
-    let p = apply(&Projection::new("goal"), &target, &claim);
+    let (trace, target, projection) = one_actum_trace(claim.clone());
     let required = serde_json::to_string(&claim).unwrap().len().div_ceil(4) as u64;
-    let context = render_active_budgeted(&p, BlockType::Critique, required);
+    let context =
+        render_trace_budgeted(&trace, &projection, &target, BlockType::Critique, required).unwrap();
     assert_eq!(context.material.len(), 1);
     assert_eq!(context.material[0].id, target);
     assert_eq!(
@@ -195,16 +279,11 @@ async fn standard_llm_blocks_forward_prompt_and_metadata() {
 
 #[test]
 fn budgeted_render_is_unicode_safe() {
-    let artifact = Artifact::Claim(Claim {
+    let (trace, id, projection) = one_actum_trace(Artifact::Claim(Claim {
         statement: "éééééé".into(),
         refuted_by: "反例".into(),
-    });
-    let projection = apply(
-        &Projection::new("goal"),
-        &ActId("unicode".into()),
-        &artifact,
-    );
-    let context = render_active_budgeted(&projection, BlockType::Critique, 1);
+    }));
+    let context = render_trace_budgeted(&trace, &projection, &id, BlockType::Critique, 1).unwrap();
     assert!(context.material.is_empty());
 }
 
@@ -219,8 +298,7 @@ fn pivotality_covers_rank_union_and_synthesis() {
         Artifact::Thought(Thought { text: "two".into() }),
     );
     let family = [(&a.0, &a.1), (&b.0, &b.1)];
-    let Artifact::Aggregate(rank) =
-        aggregate_rank(&[(&a.0, &a.1, 2), (&b.0, &b.1, 1)]).unwrap()
+    let Artifact::Aggregate(rank) = aggregate_rank(&[(&a.0, &a.1, 2), (&b.0, &b.1, 1)]).unwrap()
     else {
         panic!()
     };

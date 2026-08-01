@@ -4,32 +4,46 @@
 
 use crate::proposal::decode_proposal;
 use crate::scheduler::{now_ms, with_effects, ControlDirective, ProposeCache, Scheduler};
-use crate::{PipelineNode, ExecutablePipeline};
+use crate::{ExecutablePipeline, PipelineNode};
 use acta_boundary::{
     aggregate_rank, aggregate_union, aggregate_vote, encode, extend_with_siblings,
     render_trace_budgeted, Sibling, StringPropose,
 };
-use acta_core::*;
+use acta_core::{
+    analyze_vote, identified, validate, ActId, Actum, Artifact, BlockType, ComposedStep, Context,
+    InputKind, Metadata, ProducerKind, Projection, Reject, Strategy, ToolCall, VoteAnalysis,
+};
 use acta_store::ActaStore;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// One drawn replica, held as a share of the actum that was committed for it.
+/// A join reads every replica's artifact repeatedly — to classify it, to
+/// recompute the join without it, to exhibit it — and never needs to own one,
+/// so the family is carried by share rather than by copy.
+type Replica = Arc<Actum>;
+
+/// The family as the boundary's join functions want it. Total in practice: a
+/// replica is only recorded once its actum has committed successfully.
+fn borrowed(siblings: &[Replica]) -> Vec<Sibling<'_>> {
+    siblings
+        .iter()
+        .filter_map(|actum| Some((&actum.id, actum.artifact.as_ref()?)))
+        .collect()
+}
+
 /// Rank replicas by control value, using draw order only to break ties.
 fn ranked<'a>(
     ranker: &dyn crate::RankValue,
-    siblings: &'a [(ActId, Artifact)],
+    siblings: &'a [Replica],
 ) -> Vec<(&'a ActId, &'a Artifact, i64)> {
-    siblings
-        .iter()
+    borrowed(siblings)
+        .into_iter()
         .enumerate()
         .map(|(index, (id, artifact))| {
             (id, artifact, ranker.score(artifact) * 1_000 - index as i64)
         })
         .collect()
-}
-
-fn borrowed(siblings: &[(ActId, Artifact)]) -> Vec<Sibling<'_>> {
-    siblings.iter().map(|(id, artifact)| (id, artifact)).collect()
 }
 
 impl<S, P, C> Scheduler<'_, S, P, C>
@@ -38,11 +52,23 @@ where
     P: StringPropose + 'static,
     C: ProposeCache,
 {
+    /// The committed actum a replica terminated at, as a share. Rejects a
+    /// position that carries no artifact, since a family cannot be joined on a
+    /// failure.
+    fn terminal_replica(&self, tip: &ActId) -> Result<Replica, super::EngineError> {
+        self.store
+            .share(tip)
+            .filter(|actum| actum.artifact.is_some())
+            .ok_or_else(|| {
+                super::EngineError::System("composed step has no terminal artifact".into())
+            })
+    }
+
     /// Deterministic joins over an already-drawn family.
     fn join(
         &self,
         strategy: Strategy,
-        siblings: &[(ActId, Artifact)],
+        siblings: &[Replica],
     ) -> Result<Artifact, super::EngineError> {
         Ok(match strategy {
             Strategy::Vote => aggregate_vote(&borrowed(siblings))?,
@@ -62,7 +88,7 @@ where
         &self,
         projection: &Projection,
         parent: &ActId,
-        siblings: &[(ActId, Artifact)],
+        siblings: &[Replica],
     ) -> Result<Context, super::EngineError> {
         let mut context = render_trace_budgeted(
             self.store,
@@ -82,11 +108,14 @@ where
         parent: &ActId,
         projection: &Projection,
         context: &Context,
-        siblings: &[(ActId, Artifact)],
+        siblings: &[Replica],
         max_retries: usize,
         budget: &super::Budget,
     ) -> Result<(Artifact, Metadata), super::EngineError> {
-        let expected = siblings.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        let expected = siblings
+            .iter()
+            .map(|actum| actum.id.clone())
+            .collect::<Vec<_>>();
         let mut attempt = 0;
         loop {
             self.gate(budget)?;
@@ -194,11 +223,11 @@ where
         &mut self,
         parent: ActId,
         projection: &Projection,
-        siblings: &[(ActId, Artifact)],
+        siblings: &[Replica],
         strategy: Strategy,
         aggregate: Artifact,
         metadata: Metadata,
-    ) -> Result<(Actum, Option<VoteAnalysis>), super::EngineError> {
+    ) -> Result<(Arc<Actum>, Option<VoteAnalysis>), super::EngineError> {
         let context = self.aggregate_context(projection, &parent, siblings)?;
         validate(
             &aggregate,
@@ -212,7 +241,10 @@ where
             Artifact::Aggregate(value) if strategy == Strategy::Vote => Some(analyze_vote(value)),
             _ => None,
         };
-        let variation = (strategy, siblings.iter().map(|(id, _)| id).collect::<Vec<_>>());
+        let variation = (
+            strategy,
+            siblings.iter().map(|actum| &actum.id).collect::<Vec<_>>(),
+        );
         let (metadata, input_hash) = identified(
             metadata,
             InputKind::Aggregate,
@@ -221,8 +253,15 @@ where
             &context,
             &variation,
         );
-        let actum = Actum::success(parent, input_hash, aggregate, None, metadata, now_ms());
-        self.store.append(actum.clone())?;
+        let actum = Arc::new(Actum::success(
+            parent,
+            input_hash,
+            aggregate,
+            None,
+            metadata,
+            now_ms(),
+        ));
+        self.store.append(Arc::clone(&actum))?;
         self.session.record(&actum);
         self.successful += 1;
         Ok((actum, analysis))
@@ -235,7 +274,7 @@ where
         fan_out: (BlockType, usize, Strategy),
         max_retries: usize,
         budget: &super::Budget,
-    ) -> Result<(Actum, Option<VoteAnalysis>), super::EngineError> {
+    ) -> Result<(Arc<Actum>, Option<VoteAnalysis>), super::EngineError> {
         let (block, samples, strategy) = fan_out;
         if samples == 0 {
             return Err(super::EngineError::EmptyFanOut);
@@ -303,8 +342,7 @@ where
                         },
                         with_effects(&identity, None, 0, effect_cost, latency, effect_tools),
                     )?;
-                    terminal_error =
-                        terminal_error.or(Some(super::EngineError::Produce(error)));
+                    terminal_error = terminal_error.or(Some(super::EngineError::Produce(error)));
                     continue;
                 }
                 Err(error) => {
@@ -319,8 +357,8 @@ where
                         },
                         with_effects(&identity, None, 0, 0, latency, vec![]),
                     )?;
-                    terminal_error = terminal_error
-                        .or(Some(super::EngineError::System(error.to_string())));
+                    terminal_error =
+                        terminal_error.or(Some(super::EngineError::System(error.to_string())));
                     continue;
                 }
             };
@@ -353,18 +391,18 @@ where
                 &parent,
             ) {
                 Ok(artifact) => {
-                    let actum = Actum::success(
+                    let actum = Arc::new(Actum::success(
                         parent.clone(),
                         input_hash,
-                        artifact.clone(),
+                        artifact,
                         None,
                         with_effects(&identity, None, 0, call_cost, latency, proposal.tool_calls),
                         now_ms(),
-                    );
-                    self.store.append(actum.clone())?;
+                    ));
+                    self.store.append(Arc::clone(&actum))?;
                     self.session.record(&actum);
                     self.successful += 1;
-                    siblings.push((actum.id, artifact));
+                    siblings.push(actum);
                 }
                 Err(reject) => {
                     self.record_failure(
@@ -400,10 +438,7 @@ where
                             budget,
                         )
                         .await?;
-                    let artifact = retry.artifact.ok_or_else(|| {
-                        super::EngineError::System("successful retry had no artifact".into())
-                    })?;
-                    siblings.push((retry.id, artifact));
+                    siblings.push(retry);
                 }
             }
         }
@@ -456,7 +491,7 @@ where
         &mut self,
         parent: &ActId,
         block: BlockType,
-        siblings: &mut Vec<(ActId, Artifact)>,
+        siblings: &mut Vec<Replica>,
         max_retries: usize,
         budget: &super::Budget,
     ) -> Result<(), super::EngineError> {
@@ -476,12 +511,16 @@ where
                 .await?;
             for sample_index in first_index..first_index + additional {
                 let draw = self
-                    .propose_one(parent.clone(), block, Some(sample_index), 0, max_retries, budget)
+                    .propose_one(
+                        parent.clone(),
+                        block,
+                        Some(sample_index),
+                        0,
+                        max_retries,
+                        budget,
+                    )
                     .await?;
-                let artifact = draw.artifact.ok_or_else(|| {
-                    super::EngineError::System("successful adaptive draw had no artifact".into())
-                })?;
-                siblings.push((draw.id, artifact));
+                siblings.push(draw);
             }
         }
     }
@@ -495,7 +534,7 @@ where
         strategy: Strategy,
         max_retries: usize,
         budget: &super::Budget,
-    ) -> Result<(Actum, Option<VoteAnalysis>), super::EngineError> {
+    ) -> Result<(Arc<Actum>, Option<VoteAnalysis>), super::EngineError> {
         if samples == 0 {
             return Err(super::EngineError::EmptyFanOut);
         }
@@ -525,9 +564,7 @@ where
                 let draws = cursors
                     .iter()
                     .enumerate()
-                    .map(|(sample_index, cursor)| {
-                        (cursor.clone(), *block, variation(sample_index))
-                    })
+                    .map(|(sample_index, cursor)| (cursor.clone(), *block, variation(sample_index)))
                     .collect::<Vec<_>>();
                 self.prefetch_draws(&draws).await?;
                 for (sample_index, cursor) in cursors.iter_mut().enumerate() {
@@ -547,25 +584,18 @@ where
                             budget,
                         )
                         .await?;
-                    *cursor = actum.id;
+                    *cursor = actum.id.clone();
                 }
             }
             self.composed_step = None;
             for cursor in cursors {
-                let artifact = self
-                    .store
-                    .get(&cursor)
-                    .and_then(|actum| actum.artifact.clone())
-                    .ok_or_else(|| {
-                        super::EngineError::System("composed step has no terminal artifact".into())
-                    })?;
-                siblings.push((cursor, artifact));
+                siblings.push(self.terminal_replica(&cursor)?);
             }
         } else {
             for sample_index in 0..samples {
                 let run = Box::pin(self.run_composed_step(parent.clone(), sample_index, &pipeline))
                     .await?;
-                siblings.push((run.tip, run.result));
+                siblings.push(self.terminal_replica(&run.tip)?);
             }
         }
         self.gate(budget)?;

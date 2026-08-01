@@ -172,6 +172,7 @@ async fn run(nodes: Vec<PipelineNode>, outcome: Outcome) -> (RunReport, Session,
         max_retries: 1,
     };
     let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await
         .unwrap();
@@ -291,6 +292,7 @@ async fn ill_typed_pipeline_spends_no_proposals() {
         max_retries: 0,
     };
     let result = Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await;
     assert!(matches!(
@@ -368,6 +370,7 @@ async fn adaptive_vote_widens_with_fresh_samples() {
         max_retries: 0,
     };
     let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .with_adaptive_fan_out(Arc::new(WidenToThree))
         .run("main", &pipeline)
         .await
@@ -437,6 +440,7 @@ async fn commuting_steps_are_committed_from_their_actual_parent_projection() {
         max_retries: 0,
     };
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await
         .unwrap();
@@ -503,8 +507,8 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
         claim_metadata,
         2,
     );
-    store.append(thought.clone()).unwrap();
-    store.append(claim.clone()).unwrap();
+    store.append(Arc::new(thought.clone())).unwrap();
+    store.append(Arc::new(claim.clone())).unwrap();
     session.record(&thought);
     session.record(&claim);
     session.frontier = [thought.id.clone(), claim.id.clone()].into_iter().collect();
@@ -518,6 +522,7 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
         max_retries: 0,
     };
     let reports = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_frontier("search", 1, &pipeline, |p| p.active.claims.len() as i64)
         .await
         .unwrap();
@@ -637,6 +642,7 @@ async fn producer_tool_calls_are_pinned_in_the_actum() {
         max_retries: 0,
     };
     let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await
         .unwrap();
@@ -675,6 +681,7 @@ async fn composed_step_is_persisted_as_a_verifiable_pipeline_path() {
         max_retries: 0,
     };
     let composed = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_composed_step(ActId::root(), 7, &pipeline)
         .await
         .unwrap();
@@ -732,6 +739,7 @@ async fn reported_cost_over_ceiling_is_recorded_as_failure() {
     };
 
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await;
     assert!(matches!(result, Err(EngineError::BudgetExhausted)));
@@ -775,6 +783,7 @@ async fn heterogeneous_graph_nodes_execute_on_independent_branches() {
         ],
     };
     let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_graph("main", &graph, &budget(), 0)
         .await
         .unwrap();
@@ -801,6 +810,7 @@ async fn execution_and_human_injection_reject_unknown_branches() {
         max_retries: 0,
     };
     let error = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run("typo", &pipeline)
         .await
         .unwrap_err();
@@ -834,6 +844,7 @@ async fn visibility_ablation_reproposes_seen_descendants_on_a_new_branch() {
         max_retries: 0,
     };
     Scheduler::new(&mut store, &mut session, producer.clone(), &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await
         .unwrap();
@@ -842,6 +853,7 @@ async fn visibility_ablation_reproposes_seen_descendants_on_a_new_branch() {
     let target = original_path[0].id.clone();
     let original_claim = original_path[1].id.clone();
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_visibility_ablation(&original_tip, &target, "without-thought", &budget(), 0)
         .await
         .unwrap();
@@ -873,6 +885,7 @@ async fn visibility_ablation_removes_the_structural_reference_cone() {
         max_retries: 0,
     };
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await
         .unwrap();
@@ -883,6 +896,7 @@ async fn visibility_ablation_removes_the_structural_reference_cone() {
     let test = path[2].id.clone();
 
     let result = Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .unwrap()
         .run_visibility_ablation(&original_tip, &claim, "without-claim", &budget(), 0)
         .await
         .unwrap();
@@ -918,12 +932,14 @@ async fn visibility_ablation_reruns_aggregate_families() {
         max_retries: 0,
     };
     Scheduler::new(&mut store, &mut session, producer.clone(), &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await
         .unwrap();
     let original_tip = session.branches["main"].clone();
     let target = parent_path(&store, &original_tip).unwrap()[0].id.clone();
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_visibility_ablation(&original_tip, &target, "without-family", &budget(), 0)
         .await
         .unwrap();
@@ -956,6 +972,7 @@ async fn visibility_ablation_reproposes_thought_visible_suffix() {
         max_retries: 0,
     };
     Scheduler::new(&mut store, &mut session, producer.clone(), &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await
         .unwrap();
@@ -963,6 +980,7 @@ async fn visibility_ablation_reproposes_thought_visible_suffix() {
     let original_path = parent_path(&store, &original_tip).unwrap();
     let target = original_path[0].id.clone();
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_visibility_ablation(&original_tip, &target, "without-thought", &budget(), 0)
         .await
         .unwrap();
@@ -1061,6 +1079,7 @@ async fn independent_graph_block_calls_overlap() {
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .unwrap()
         .run_graph("main", &graph, &budget(), 0)
         .await
         .unwrap();
@@ -1096,6 +1115,7 @@ async fn non_commuting_graph_block_calls_are_barriers() {
     let mut session = Session::new("goal");
     let cache = InMemoryProposeCache::default();
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .unwrap()
         .run_graph("main", &graph, &budget(), 0)
         .await
         .unwrap();
@@ -1158,6 +1178,7 @@ async fn replicated_subpipeline_calls_overlap_at_each_step() {
         max_retries: 0,
     };
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await
         .unwrap();
@@ -1193,6 +1214,7 @@ async fn adaptive_replica_calls_overlap() {
         max_retries: 0,
     };
     Scheduler::new(&mut store, &mut session, Arc::clone(&producer), &cache)
+        .unwrap()
         .with_adaptive_fan_out(Arc::new(WidenFromOne))
         .run("main", &pipeline)
         .await
@@ -1252,6 +1274,7 @@ async fn composed_step_stops_at_a_control_artifact() {
     };
 
     let run = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_composed_step(ActId::root(), 0, &pipeline)
         .await
         .unwrap();
@@ -1284,6 +1307,7 @@ async fn graph_rejects_an_unknown_base_branch() {
     };
 
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_graph("missing", &graph, &budget(), 0)
         .await;
 
@@ -1325,6 +1349,7 @@ async fn graph_halt_skips_later_layers() {
     };
 
     let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_graph("main", &graph, &budget(), 0)
         .await
         .unwrap();
@@ -1356,6 +1381,7 @@ async fn graph_repeats_inconclusive_evidence() {
     };
 
     let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_graph("main", &graph, &budget(), 0)
         .await
         .unwrap();
@@ -1404,6 +1430,7 @@ async fn graph_failed_evidence_backtracks_and_skips_descendants() {
     };
 
     let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_graph("main", &graph, &budget(), 0)
         .await
         .unwrap();

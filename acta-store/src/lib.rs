@@ -1,15 +1,28 @@
 mod merge;
 mod ops;
-use acta_core::*;
-pub use merge::*;
-pub use ops::*;
+
+use acta_core::{
+    apply_effective_actum, apply_version, canonical_hash, input_hash, is_ancestor, mark_superseded,
+    parent_path, project, validate, verify_actum, ActId, Actum, Artifact, BlockType, ComposedStep,
+    Context, EvidenceSource, FoldError, IntegrityError, Projection, Reject, TraceView,
+    ValidationView, PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION,
+    VALIDATE_VERSION,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
+};
+
+pub use merge::{
+    merge_commuting_suffix, merge_conflicts, rebase, MergeConflict, MergeError, RebaseResult,
+};
+pub use ops::{
+    advance_branch, append_to_branch, checkout, move_branch_cursor, replay_checked,
+    verify_all_heads, verify_session, Archive, ReplayError, Snapshot,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -58,28 +71,69 @@ pub enum StoreError {
     #[error("artifact/tool provenance mismatch: {0}")]
     Provenance(String),
 }
+/// Record a fold, dropping the whole memo first if it has hit its ceiling.
+/// Every entry is an optimization, so discarding them costs work and never
+/// correctness.
+fn remember(
+    memo: &mut BTreeMap<ActId, MemoEntry>,
+    id: ActId,
+    depth: usize,
+    projection: Projection,
+) {
+    if memo.len() >= MEMO_CAPACITY {
+        memo.clear();
+    }
+    memo.insert(id, (depth, projection));
+}
+
 pub trait ActaStore: TraceView + ValidationView {
-    fn append(&mut self, actum: Actum) -> Result<(), StoreError>;
+    /// Take a share of `actum`, which the store keeps for the life of the
+    /// trace. Callers almost always need the actum afterwards — to advance a
+    /// branch, to record it in the session, to return it — and an `Actum`
+    /// carries whole artifacts, rejected completions, and pinned tool output,
+    /// so handing over a share beats handing over a copy.
+    fn append(&mut self, actum: Arc<Actum>) -> Result<(), StoreError>;
+    /// A share of a stored actum. [`TraceView::get`] only lends, which forces
+    /// a deep copy on any caller that must outlive the read borrow — a rebase
+    /// or a merge holds its suffix across `&mut self` appends. Sharing lets
+    /// them hold the same acta instead of copies of them.
+    fn share(&self, id: &ActId) -> Option<Arc<Actum>>;
     fn ids(&self) -> Vec<ActId>;
     fn children(&self, parent: &ActId) -> Vec<ActId>;
     fn heads(&self) -> Vec<ActId>;
     fn root_projection(&self) -> &Projection;
     fn bind_root_projection(&mut self, root: Projection) -> Result<(), StoreError>;
 }
+
+/// Only every `MEMO_STRIDE`-th position is retained. A miss costs a longer
+/// suffix fold and never a wrong answer, so thinning the memo trades a bounded
+/// amount of work for a bounded amount of memory while keeping a linear load.
+const MEMO_STRIDE: usize = 16;
+
+/// Hard ceiling on retained folds. Reached only by a trace far longer than
+/// `MEMO_STRIDE` anticipates, or by many distinct superseding tips; dropping
+/// the memo wholesale is safe for the same reason a miss is.
+const MEMO_CAPACITY: usize = 4_096;
+
+/// A fold and the depth it was taken at, so the suffix walk knows which
+/// positions fall on the stride.
+type MemoEntry = (usize, Projection);
+
 #[derive(Debug, Default)]
 pub struct MemoryStore {
-    acta: BTreeMap<ActId, Actum>,
+    acta: BTreeMap<ActId, Arc<Actum>>,
     root: Projection,
     /// Memoized folds, keyed by tip. Acta are immutable and an actum's
     /// ancestry never changes, so an entry stays correct for the life of the
-    /// store; only rebinding the root can invalidate it.
-    projections: Mutex<BTreeMap<ActId, Projection>>,
+    /// store; only rebinding the root can invalidate it. Bounded by
+    /// [`MEMO_STRIDE`] and [`MEMO_CAPACITY`].
+    projections: Mutex<BTreeMap<ActId, MemoEntry>>,
 }
 
 impl Clone for MemoryStore {
     fn clone(&self) -> Self {
         // The memo is a pure cache, so a clone starts cold rather than
-        // carrying a lock across.
+        // carrying a lock across. Cloning the acta shares them.
         Self::with_acta(self.acta.clone(), self.root.clone())
     }
 }
@@ -91,7 +145,7 @@ impl MemoryStore {
     pub fn with_root(root: Projection) -> Self {
         Self::with_acta(BTreeMap::new(), root)
     }
-    fn with_acta(acta: BTreeMap<ActId, Actum>, root: Projection) -> Self {
+    fn with_acta(acta: BTreeMap<ActId, Arc<Actum>>, root: Projection) -> Self {
         Self {
             acta,
             root,
@@ -99,7 +153,7 @@ impl MemoryStore {
         }
     }
     pub fn acta(&self) -> impl Iterator<Item = &Actum> {
-        self.acta.values()
+        self.acta.values().map(Arc::as_ref)
     }
 
     /// Fold to `tip`, reusing the nearest memoized ancestor.
@@ -110,11 +164,7 @@ impl MemoryStore {
     /// the whole prefix — so any suffix carrying one falls back to a full
     /// fold. This is what keeps loading and validating a trace linear instead
     /// of quadratic.
-    fn memoized_projection(
-        &self,
-        root: &Projection,
-        tip: &ActId,
-    ) -> Result<Projection, FoldError> {
+    fn memoized_projection(&self, root: &Projection, tip: &ActId) -> Result<Projection, FoldError> {
         if root != &self.root {
             return project(self, root, tip);
         }
@@ -122,7 +172,7 @@ impl MemoryStore {
             .projections
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(hit) = memo.get(tip) {
+        if let Some((_, hit)) = memo.get(tip) {
             return Ok(hit.clone());
         }
         let mut suffix = Vec::new();
@@ -130,8 +180,8 @@ impl MemoryStore {
         let mut base = None;
         let mut seen = BTreeSet::new();
         while cursor != ActId::root() {
-            if let Some(hit) = memo.get(&cursor) {
-                base = Some(hit.clone());
+            if let Some((depth, hit)) = memo.get(&cursor) {
+                base = Some((*depth, hit.clone()));
                 break;
             }
             if !seen.insert(cursor.clone()) {
@@ -142,67 +192,74 @@ impl MemoryStore {
                 .get(&cursor)
                 .ok_or_else(|| FoldError::Unknown(cursor.clone()))?;
             if actum.supersedes.is_some() {
+                // Effective-trace normalization is not incremental, so a
+                // suffix carrying a replacement re-folds the whole prefix.
+                // Remember it by tip: without an entry, every later fold
+                // through this position would pay for the refold again.
                 let projection = project(self, root, tip)?;
-                memo.insert(tip.clone(), projection.clone());
+                remember(&mut memo, tip.clone(), suffix.len(), projection.clone());
                 return Ok(projection);
             }
             cursor = actum.parent.clone();
             suffix.push(actum);
         }
-        let mut projection = base.unwrap_or_else(|| root.clone());
-        for actum in suffix.into_iter().rev() {
+        let (base_depth, mut projection) = base.unwrap_or_else(|| (0, root.clone()));
+        for (offset, actum) in suffix.into_iter().rev().enumerate() {
             projection = apply_effective_actum(&projection, actum);
-            memo.insert(actum.id.clone(), projection.clone());
+            let depth = base_depth + offset + 1;
+            if depth % MEMO_STRIDE == 0 {
+                remember(&mut memo, actum.id.clone(), depth, projection.clone());
+            }
         }
         Ok(projection)
     }
     fn validate_candidate(&self, actum: &Actum) -> Result<(), StoreError> {
         verify_actum(actum)?;
-        for (name, version) in [
-            ("render", &actum.metadata.stages.render),
-            ("serialize", &actum.metadata.stages.serialize),
-            ("parse", &actum.metadata.stages.parse),
-            ("validate", &actum.metadata.stages.validate),
+        let stages = &actum.metadata.stages;
+        // A recorded version is accepted only when this build implements it,
+        // so boundary semantics are never re-run under a policy that has since
+        // changed meaning. Each stage names its own error so a rejection says
+        // which policy drifted.
+        for (name, recorded, expected, mismatch) in [
+            (
+                "render",
+                &stages.render,
+                RENDER_POLICY_VERSION,
+                StoreError::RenderPolicy as fn(String) -> StoreError,
+            ),
+            (
+                "validate",
+                &stages.validate,
+                VALIDATE_VERSION,
+                StoreError::ValidationPolicy,
+            ),
+            (
+                "serialize",
+                &stages.serialize,
+                SERIALIZE_TEMPLATE_VERSION,
+                StoreError::SerializePolicy,
+            ),
+            (
+                "parse",
+                &stages.parse,
+                PARSE_VERSION,
+                StoreError::ParsePolicy,
+            ),
         ] {
-            if version.trim().is_empty() {
+            if recorded.trim().is_empty() {
                 return Err(StoreError::Metadata(format!(
                     "missing {name} stage version"
                 )));
             }
-        }
-        if actum.metadata.stages.render != RENDER_POLICY_VERSION {
-            return Err(StoreError::RenderPolicy(
-                actum.metadata.stages.render.clone(),
-            ));
-        }
-        if actum.metadata.stages.validate != VALIDATE_VERSION {
-            return Err(StoreError::ValidationPolicy(
-                actum.metadata.stages.validate.clone(),
-            ));
-        }
-        if actum.metadata.stages.serialize != SERIALIZE_TEMPLATE_VERSION {
-            return Err(StoreError::SerializePolicy(
-                actum.metadata.stages.serialize.clone(),
-            ));
-        }
-        if actum.metadata.stages.parse != PARSE_VERSION {
-            return Err(StoreError::ParsePolicy(actum.metadata.stages.parse.clone()));
+            if recorded != expected {
+                return Err(mismatch(recorded.to_string()));
+            }
         }
         let token_budget = actum
             .metadata
             .token_budget
             .ok_or_else(|| StoreError::Metadata("missing render token budget".into()))?;
-        if self.acta.contains_key(&actum.id) {
-            return Err(StoreError::Duplicate(actum.id.clone()));
-        }
-        if actum.parent != ActId::root() && !self.acta.contains_key(&actum.parent) {
-            return Err(StoreError::MissingParent(actum.parent.clone()));
-        }
-        for reference in &actum.references {
-            if reference != &ActId::root() && !self.acta.contains_key(reference) {
-                return Err(StoreError::MissingReference(reference.clone()));
-            }
-        }
+        self.validate_graph_position(actum)?;
         if actum.metadata.input_identity.is_none() {
             return Err(StoreError::Metadata("missing input identity".into()));
         }
@@ -359,8 +416,16 @@ impl MemoryStore {
             });
         Ok(mark_superseded(&projection, superseded))
     }
-    fn append_historical(&mut self, actum: Actum) -> Result<(), StoreError> {
+    fn append_historical(&mut self, actum: Arc<Actum>) -> Result<(), StoreError> {
         verify_actum(&actum)?;
+        self.validate_graph_position(&actum)?;
+        self.validate_supersedes(&actum)?;
+        self.acta.insert(actum.id.clone(), actum);
+        Ok(())
+    }
+    /// The graph facts every append checks, whatever else it verifies: the id
+    /// is new, the parent exists, and every citation resolves.
+    fn validate_graph_position(&self, actum: &Actum) -> Result<(), StoreError> {
         if self.acta.contains_key(&actum.id) {
             return Err(StoreError::Duplicate(actum.id.clone()));
         }
@@ -372,34 +437,16 @@ impl MemoryStore {
                 return Err(StoreError::MissingReference(reference.clone()));
             }
         }
-        self.validate_supersedes(&actum)?;
-        self.acta.insert(actum.id.clone(), actum);
         Ok(())
     }
     fn validate_supersedes(&self, actum: &Actum) -> Result<(), StoreError> {
         let Some(old_id) = &actum.supersedes else {
             return Ok(());
         };
-        self.acta
-            .get(old_id)
-            .ok_or_else(|| StoreError::MissingSupersedes(old_id.clone()))?;
-        let mut cursor = actum.parent.clone();
-        let mut found = false;
-        while cursor != ActId::root() {
-            if cursor == *old_id {
-                found = true;
-                break;
-            }
-            let Some(parent) = self
-                .acta
-                .get(&cursor)
-                .map(|candidate| candidate.parent.clone())
-            else {
-                break;
-            };
-            cursor = parent;
+        if !self.acta.contains_key(old_id) {
+            return Err(StoreError::MissingSupersedes(old_id.clone()));
         }
-        if !found {
+        if !is_ancestor(self, old_id, &actum.parent) {
             return Err(StoreError::SupersedesNotAncestor {
                 superseded: old_id.clone(),
                 revision_parent: actum.parent.clone(),
@@ -410,7 +457,7 @@ impl MemoryStore {
 }
 impl TraceView for MemoryStore {
     fn get(&self, id: &ActId) -> Option<&Actum> {
-        self.acta.get(id)
+        self.acta.get(id).map(Arc::as_ref)
     }
     fn project_to(&self, root: &Projection, tip: &ActId) -> Result<Projection, FoldError> {
         self.memoized_projection(root, tip)
@@ -432,10 +479,13 @@ impl ValidationView for MemoryStore {
     }
 }
 impl ActaStore for MemoryStore {
-    fn append(&mut self, actum: Actum) -> Result<(), StoreError> {
+    fn append(&mut self, actum: Arc<Actum>) -> Result<(), StoreError> {
         self.validate_candidate(&actum)?;
         self.acta.insert(actum.id.clone(), actum);
         Ok(())
+    }
+    fn share(&self, id: &ActId) -> Option<Arc<Actum>> {
+        self.acta.get(id).cloned()
     }
     fn ids(&self) -> Vec<ActId> {
         self.acta.keys().cloned().collect()
@@ -502,7 +552,7 @@ impl JsonlStore {
             for line in BufReader::new(File::open(&path)?).lines() {
                 let line = line?;
                 if !line.trim().is_empty() {
-                    let actum = serde_json::from_str(&line)?;
+                    let actum = Arc::new(serde_json::from_str(&line)?);
                     if trusted_historical {
                         memory.append_historical(actum)?;
                     } else {
@@ -541,9 +591,9 @@ impl ActaStore for JsonlStore {
     /// concurrent appender's record could be truncated away instead. The lock
     /// serializes writers, it does not refresh readers: another process that
     /// appended since this store was opened is invisible until it is reopened.
-    fn append(&mut self, actum: Actum) -> Result<(), StoreError> {
+    fn append(&mut self, actum: Arc<Actum>) -> Result<(), StoreError> {
         self.memory.validate_candidate(&actum)?;
-        let mut encoded = serde_json::to_vec(&actum)?;
+        let mut encoded = serde_json::to_vec(&*actum)?;
         encoded.push(b'\n');
         let mut file = OpenOptions::new()
             .create(true)
@@ -558,6 +608,9 @@ impl ActaStore for JsonlStore {
         }
         self.memory.acta.insert(actum.id.clone(), actum);
         Ok(())
+    }
+    fn share(&self, id: &ActId) -> Option<Arc<Actum>> {
+        self.memory.share(id)
     }
     fn ids(&self) -> Vec<ActId> {
         self.memory.ids()

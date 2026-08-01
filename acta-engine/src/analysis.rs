@@ -32,26 +32,26 @@ pub fn visibility_cone<V: TraceView>(
             context.material.into_iter().map(|item| item.id).collect(),
         );
     }
-    let mut cone = BTreeSet::from([target.clone()]);
-    loop {
-        let before = cone.len();
-        for id in all {
-            let Some(actum) = view.get(id) else { continue };
-            let saw_it = actum
-                .references
-                .iter()
-                .any(|reference| cone.contains(reference))
-                || exhibited
-                    .get(id)
-                    .is_some_and(|material| material.iter().any(|item| cone.contains(item)));
-            if saw_it {
-                cone.insert(id.clone());
-            }
-        }
-        if cone.len() == before {
-            return Ok(cone);
+    // Index by what each actum saw — cited or exhibited — so the cone grows by
+    // worklist. The fixpoint used to rescan every candidate each round, which
+    // is quadratic in the trace even though each actum only ever enters once.
+    let mut observers = BTreeMap::<&ActId, Vec<&ActId>>::new();
+    for id in all {
+        let Some(actum) = view.get(id) else { continue };
+        let seen = actum
+            .references
+            .iter()
+            .chain(exhibited.get(id).into_iter().flatten());
+        for source in seen {
+            observers.entry(source).or_default().push(id);
         }
     }
+    Ok(acta_core::reachable(target, |id| {
+        observers
+            .get(id)
+            .map(|seen_by| seen_by.iter().map(|id| (*id).clone()).collect())
+            .unwrap_or_default()
+    }))
 }
 
 #[derive(Debug, thiserror::Error)]

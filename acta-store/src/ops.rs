@@ -1,9 +1,11 @@
 use crate::{ActaStore, Session, StoreError};
 use acta_core::{
-    apply_version, canonical_hash, verify_actum, ActId, FoldError, Projection, TraceView,
+    apply_version, canonical_hash, is_ancestor, verify_actum, ActId, Actum, FoldError, Projection,
+    TraceView, ValidationView,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -50,7 +52,10 @@ pub enum ReplayError {
     Fold(#[from] FoldError),
 }
 
-pub fn verify_session<V: TraceView>(session: &Session, view: &V) -> Result<(), ReplayError> {
+pub fn verify_session<V: TraceView + ValidationView>(
+    session: &Session,
+    view: &V,
+) -> Result<(), ReplayError> {
     if session.root() != &Projection::new(&session.goal) {
         return Err(ReplayError::Integrity(
             "session root is not the canonical initial projection".into(),
@@ -91,8 +96,7 @@ pub fn verify_session<V: TraceView>(session: &Session, view: &V) -> Result<(), R
                     "session actum {id} supersedes external actum {superseded}"
                 )));
             }
-            let path = acta_core::parent_path(view, &actum.parent)?;
-            if !path.iter().any(|ancestor| &ancestor.id == superseded) {
+            if !is_ancestor(view, superseded, &actum.parent) {
                 return Err(ReplayError::Integrity(format!(
                     "session actum {id} supersedes non-ancestor {superseded}"
                 )));
@@ -134,7 +138,7 @@ pub fn verify_session<V: TraceView>(session: &Session, view: &V) -> Result<(), R
     Ok(())
 }
 
-pub fn replay_checked<V: TraceView>(
+pub fn replay_checked<V: TraceView + ValidationView>(
     session: &Session,
     view: &V,
     tip: &ActId,
@@ -178,7 +182,7 @@ pub fn checkout<S: ActaStore>(
     replay_checked(session, store, tip)
 }
 
-pub fn advance_branch(session: &mut Session, branch: &str, actum: &acta_core::Actum) {
+pub fn advance_branch(session: &mut Session, branch: &str, actum: &Actum) {
     session.branches.insert(branch.to_owned(), actum.id.clone());
     session.frontier.remove(&actum.parent);
     session.frontier.insert(actum.id.clone());
@@ -188,10 +192,10 @@ pub fn append_to_branch<S: ActaStore>(
     session: &mut Session,
     store: &mut S,
     branch: &str,
-    actum: acta_core::Actum,
+    actum: Arc<Actum>,
 ) -> Result<(), StoreError> {
     store.bind_root_projection(session.root().clone())?;
-    store.append(actum.clone())?;
+    store.append(Arc::clone(&actum))?;
     session.record(&actum);
     advance_branch(session, branch, &actum);
     Ok(())

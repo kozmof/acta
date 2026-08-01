@@ -1,9 +1,13 @@
+//! The render policy named by [`RENDER_POLICY_VERSION`]. There is exactly one:
+//! material comes from the tip's ancestor path, so what a producer sees is
+//! what the trace records, and the store can reconstruct any historical
+//! context by replaying this same function.
+
 use crate::{instruction, obligations};
 use acta_core::{
     legal_target, parent_path, ActId, Artifact, BlockType, Context, Exhibit, ExhibitRole,
     FoldError, Move, Projection, TraceView,
 };
-use std::collections::BTreeSet;
 
 pub use acta_core::{
     PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION, VALIDATE_VERSION,
@@ -21,54 +25,29 @@ pub enum RenderTraceError {
     Fold(#[from] FoldError),
 }
 
+/// Should `artifact` be exhibited to a producer being asked for `block`?
+///
+/// Derived from the block contract rather than restated: an artifact is shown
+/// when it supplies material the block's precondition names. This is the same
+/// table the pipeline type-checker reads, so a prompt cannot omit material a
+/// pipeline was type-checked on the promise of.
 fn relevant(block: BlockType, artifact: &Artifact) -> bool {
     // A Thought has no structural projection effect, so rendering is its only
     // channel to later blocks (see spec: Thought "reaches later blocks via
     // rendering"). Admit it for every block being produced so a Thought's
-    // reasoning flows forward into each subsequent prompt. This mirrors the
-    // pipeline type-checker, whose Decision precondition already accepts a
-    // prior Thought. Thoughts are never legal targets, so they always render
-    // as Background.
+    // reasoning flows forward into each subsequent prompt. Thoughts are never
+    // legal targets, so they always render as Background.
     if matches!(artifact, Artifact::Thought(_)) {
         return true;
     }
-    match block {
-        BlockType::Thought | BlockType::Assumption => true,
-        BlockType::Hypothesis => matches!(artifact, Artifact::Thought(_)),
-        BlockType::Claim => matches!(artifact, Artifact::Thought(_) | Artifact::Evidence(_)),
-        BlockType::Critique => matches!(
-            artifact,
-            Artifact::Claim(_) | Artifact::Assumption(_) | Artifact::Hypothesis(_)
-        ),
-        BlockType::CounterExample | BlockType::Test => {
-            matches!(artifact, Artifact::Claim(_) | Artifact::Hypothesis(_))
-        }
-        BlockType::Evidence => matches!(artifact, Artifact::Test(_)),
-        BlockType::Decision => matches!(
-            artifact,
-            Artifact::Claim(_)
-                | Artifact::Hypothesis(_)
-                | Artifact::Evidence(_)
-                | Artifact::Critique(_)
-        ),
-        BlockType::Aggregate => true,
-        BlockType::Output => matches!(artifact, Artifact::Decision(_)),
-    }
-}
-
-/// Every artifact a projection still holds, lent rather than cloned. Callers
-/// only ever serialize these, so deep-copying the tree (including a boxed
-/// `Aggregate` result) was pure waste.
-fn projection_artifacts(projection: &Projection) -> impl Iterator<Item = (&ActId, &Artifact)> {
-    projection
-        .active
-        .claims
-        .iter()
-        .chain(projection.active.assumptions.iter())
-        .chain(projection.active.hypotheses.iter())
-        .chain(projection.active.evidence.iter())
-        .chain(projection.active.decisions.iter())
-        .chain(projection.aggregations.iter())
+    let required = block.requires();
+    // An unconditional block (Thought, Assumption, Aggregate) sees everything:
+    // it has no precondition to select against.
+    required.is_empty()
+        || artifact
+            .block()
+            .supplies()
+            .is_some_and(|material| required.contains(&material))
 }
 
 fn exhibit(projection: &Projection, block: BlockType, id: &ActId, artifact: &Artifact) -> Exhibit {
@@ -95,27 +74,6 @@ fn frame(projection: &Projection, block: BlockType) -> Context {
         },
         material: Vec::new(),
         obligations: obligations(block),
-    }
-}
-
-pub fn render_active(projection: &Projection, block: BlockType) -> Context {
-    render_active_budgeted(projection, block, 0)
-}
-
-pub fn render_active_budgeted(
-    projection: &Projection,
-    block: BlockType,
-    token_budget: u64,
-) -> Context {
-    let mut seen = BTreeSet::new();
-    let material = projection_artifacts(projection)
-        .filter(|(_, artifact)| relevant(block, artifact))
-        .filter(|(id, _)| seen.insert(*id))
-        .map(|(id, artifact)| exhibit(projection, block, id, artifact))
-        .collect();
-    Context {
-        material: limit_material(material, token_budget),
-        ..frame(projection, block)
     }
 }
 

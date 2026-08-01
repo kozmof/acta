@@ -27,6 +27,29 @@ pub trait ValidationView {
         None
     }
 }
+
+/// Is `candidate` on the parent path of `from`, inclusive of `from` itself?
+///
+/// The walk reborrows from the view at each hop, so an ancestry question costs
+/// no allocation. Stated once because three call sites — `Decision.route`
+/// validation, the store's supersedes check, and session replay — used to
+/// hand-roll it with subtly different handling of a missing parent.
+pub fn is_ancestor<V: ValidationView>(view: &V, candidate: &ActId, from: &ActId) -> bool {
+    let root = ActId::root();
+    let mut cursor = from;
+    loop {
+        if cursor == candidate {
+            return true;
+        }
+        if cursor == &root {
+            return false;
+        }
+        let Some(next) = view.parent_of(cursor) else {
+            return false;
+        };
+        cursor = next;
+    }
+}
 fn present(field: &str, value: &str) -> Result<(), Reject> {
     if value.trim().is_empty() {
         Err(Reject::new("content.presence", field, "must be non-empty"))
@@ -104,11 +127,7 @@ fn integrity<V: ValidationView>(
 /// an allowed block type and, where the contract demands it, still be live.
 /// Both facts come from `BlockType::target_contract`, the single place they
 /// are stated.
-fn targets<V: ValidationView>(
-    artifact: &Artifact,
-    p: &Projection,
-    view: &V,
-) -> Result<(), Reject> {
+fn targets<V: ValidationView>(artifact: &Artifact, p: &Projection, view: &V) -> Result<(), Reject> {
     let block = artifact.block();
     let contract = block.target_contract();
     for (field, id) in artifact.targets() {
@@ -198,22 +217,7 @@ pub fn validate<V: ValidationView>(
             present("choice", &x.choice)?;
             present("rationale", &x.rationale)?;
             if let Route::GoTo(id) = &x.route {
-                // Walk by reference: `cursor` reborrows from `view` each hop.
-                let root = ActId::root();
-                let mut cursor = parent;
-                let found = loop {
-                    if cursor == id {
-                        break true;
-                    }
-                    if cursor == &root {
-                        break false;
-                    }
-                    let Some(next) = view.parent_of(cursor) else {
-                        break false;
-                    };
-                    cursor = next;
-                };
-                if !found {
+                if !is_ancestor(view, id, parent) {
                     return Err(Reject::new(
                         "route.ancestor",
                         "route",
@@ -231,7 +235,9 @@ pub fn validate<V: ValidationView>(
                     "must be non-empty",
                 ));
             }
-            let unique_siblings: BTreeSet<_> = x.siblings.iter().cloned().collect();
+            // Both sets are transient checks over ids the artifact already
+            // owns, so they borrow rather than copying every id twice.
+            let unique_siblings: BTreeSet<&ActId> = x.siblings.iter().collect();
             if unique_siblings.len() != x.siblings.len() {
                 return Err(Reject::new(
                     "aggregate.siblings",
@@ -259,9 +265,7 @@ pub fn validate<V: ValidationView>(
             }
             for id in &x.siblings {
                 integrity(view, id, &[expected_inner], "siblings")?;
-                if view.parent_of(id) != Some(parent)
-                    && !composed_child_of(view, id, parent)
-                {
+                if view.parent_of(id) != Some(parent) && !composed_child_of(view, id, parent) {
                     return Err(Reject::new(
                         "aggregate.family",
                         "siblings",
@@ -269,7 +273,7 @@ pub fn validate<V: ValidationView>(
                     ));
                 }
             }
-            let keys: BTreeSet<_> = x.distribution.keys().cloned().collect();
+            let keys: BTreeSet<&ActId> = x.distribution.keys().collect();
             if keys != unique_siblings {
                 return Err(Reject::new(
                     "distribution.total",
@@ -281,15 +285,4 @@ pub fn validate<V: ValidationView>(
         Artifact::Output(x) => present("deliverable", &x.deliverable)?,
     }
     Ok(())
-}
-
-pub fn parse_and_validate<V: ValidationView>(
-    raw: &str,
-    expected: BlockType,
-    ctx: &Context,
-    p: &Projection,
-    view: &V,
-    parent: &ActId,
-) -> Result<Artifact, Reject> {
-    crate::decode_and_validate(raw, expected, ctx, p, view, parent)
 }

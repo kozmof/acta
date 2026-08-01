@@ -277,7 +277,7 @@ fn graph_contracts_are_checked_per_dependency_path() {
         }],
     };
     assert!(matches!(
-        graph.validate_contracts(&Budget::bounded(10, 0, Duration::from_secs(1)).unwrap(), 0),
+        graph.validate_contracts(),
         Err(EngineError::IllTyped(BlockType::Hypothesis))
     ));
 }

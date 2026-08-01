@@ -29,6 +29,7 @@ async fn rejection_is_recorded_then_bounded_retry_succeeds() {
         max_retries: 1,
     };
     let report = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await
         .unwrap();
@@ -90,6 +91,7 @@ async fn producer_error_is_recorded_before_returning() {
     };
 
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await;
     assert!(matches!(result, Err(EngineError::Produce(_))));
@@ -134,6 +136,7 @@ async fn wall_clock_overrun_is_recorded_as_failure() {
     };
 
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await;
     assert!(matches!(result, Err(EngineError::BudgetExhausted)));
@@ -178,6 +181,7 @@ async fn fan_out_records_every_spawned_result_when_one_call_fails() {
     };
 
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await;
     assert!(matches!(result, Err(EngineError::Produce(_))));
@@ -256,6 +260,7 @@ async fn graph_records_every_prefetched_result_before_returning_an_error() {
     let budget = Budget::bounded(10, 0, Duration::from_secs(1)).unwrap();
 
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run_graph("main", &graph, &budget, 0)
         .await;
 
@@ -335,6 +340,7 @@ async fn failed_fan_out_does_not_advance_branch_to_retry_sibling() {
         max_retries: 1,
     };
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
+        .unwrap()
         .run("main", &pipeline)
         .await;
     assert!(matches!(result, Err(EngineError::Reject(_))));

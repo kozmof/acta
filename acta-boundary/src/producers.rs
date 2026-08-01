@@ -1,6 +1,6 @@
 use crate::{aggregate_vote, ProduceError, Sibling};
 use acta_core::{
-    canonical_hash, validate, ActId, Aggregate, Artifact, BlockType, Context, Metadata,
+    canonical_hash, decode_and_validate, ActId, Aggregate, Artifact, BlockType, Context, Metadata,
     ProducerKind, Projection, Strategy, ValidationView,
 };
 use std::collections::BTreeMap;
@@ -17,13 +17,9 @@ pub fn human_artifact<V: ValidationView>(
     view: &V,
     parent: &ActId,
 ) -> Result<(Artifact, Metadata), acta_core::Reject> {
-    let value = serde_json::from_str(raw).map_err(|error| acta_core::Reject {
-        rule: "parse.json".into(),
-        field: "$".into(),
-        detail: error.to_string(),
-    })?;
-    let artifact = acta_core::decode_value(value, block)?;
-    validate(&artifact, block, context, projection, view, parent)?;
+    // The same kernel path an LLM proposal takes: a human injection earns no
+    // leniency, and a change to how proposals are decoded reaches both.
+    let artifact = decode_and_validate(raw, block, context, projection, view, parent)?;
     Ok((
         artifact,
         Metadata {
@@ -209,4 +205,3 @@ pub fn analyze_pivotality(
         requires_reexecution: false,
     })
 }
-

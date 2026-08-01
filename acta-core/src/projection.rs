@@ -2,6 +2,7 @@ use crate::{ActId, Artifact, Route};
 use im::{OrdMap, OrdSet};
 use serde::{Deserialize, Serialize};
 use std::ops::Deref;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -42,7 +43,11 @@ pub struct Control {
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Projection {
-    pub(crate) goal: String,
+    /// Shared rather than owned: `apply` clones the whole projection once per
+    /// fold step, and the `im` collections make that O(1). The goal is the one
+    /// field that would otherwise allocate on every step, even though it is
+    /// identical in every projection of a session.
+    pub(crate) goal: Arc<str>,
     pub active: ReadOnly<Active>,
     pub closed: ReadOnly<Closed>,
     pub pending_tests: ReadOnly<OrdMap<ActId, ActId>>,
@@ -54,9 +59,9 @@ pub struct Projection {
     pub control: ReadOnly<Control>,
 }
 impl Projection {
-    pub fn new(goal: impl Into<String>) -> Self {
+    pub fn new(goal: impl AsRef<str>) -> Self {
         Self {
-            goal: goal.into(),
+            goal: Arc::from(goal.as_ref()),
             ..Self::default()
         }
     }

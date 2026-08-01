@@ -1,6 +1,7 @@
 use crate::{canonical_hash, Artifact, BlockType, Context, Projection};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -12,12 +13,6 @@ pub struct ActId(pub String);
 impl ActId {
     pub fn root() -> Self {
         Self("root".into())
-    }
-    pub fn from_content<T: serde::Serialize>(value: &T) -> Self {
-        Self(canonical_hash(value))
-    }
-    pub fn is_content_hash(&self) -> bool {
-        self.0.len() == 64 && self.0.bytes().all(|byte| byte.is_ascii_hexdigit())
     }
 }
 impl fmt::Display for ActId {
@@ -40,12 +35,34 @@ pub enum ProducerKind {
     Mock,
 }
 
-#[derive(Clone, Debug, Default, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+/// The four boundary-policy versions an actum commits to.
+///
+/// Every live actum carries exactly the four crate constants — the store
+/// rejects anything else — so the producing path borrows them rather than
+/// allocating. Cloning a `Metadata` is on the hot path of every commit and
+/// every retry; with `Cow` that clone copies four pointers instead of four
+/// heap strings. Only acta decoded from disk own their versions.
+#[derive(
+    Clone, Debug, Default, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize, Deserialize,
+)]
 pub struct StageVersions {
-    pub render: String,
-    pub serialize: String,
-    pub parse: String,
-    pub validate: String,
+    pub render: Cow<'static, str>,
+    pub serialize: Cow<'static, str>,
+    pub parse: Cow<'static, str>,
+    pub validate: Cow<'static, str>,
+}
+
+impl StageVersions {
+    /// The versions this build implements. Stated once so the producing path
+    /// and the store's acceptance check cannot name different constants.
+    pub const fn current() -> Self {
+        Self {
+            render: Cow::Borrowed(crate::RENDER_POLICY_VERSION),
+            serialize: Cow::Borrowed(crate::SERIALIZE_TEMPLATE_VERSION),
+            parse: Cow::Borrowed(crate::PARSE_VERSION),
+            validate: Cow::Borrowed(crate::VALIDATE_VERSION),
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -104,12 +121,7 @@ impl Default for Metadata {
             producer: ProducerKind::Engine,
             model: None,
             sampling: None,
-            stages: StageVersions {
-                render: crate::RENDER_POLICY_VERSION.into(),
-                serialize: crate::SERIALIZE_TEMPLATE_VERSION.into(),
-                parse: crate::PARSE_VERSION.into(),
-                validate: crate::VALIDATE_VERSION.into(),
-            },
+            stages: StageVersions::current(),
             token_budget: Some(0),
             input_identity: None,
             raw_rejected: None,

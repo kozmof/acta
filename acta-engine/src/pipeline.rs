@@ -116,11 +116,10 @@ impl PipelineGraph {
         Ok(layers)
     }
 
-    pub fn validate_contracts(
-        &self,
-        budget: &super::Budget,
-        max_retries: usize,
-    ) -> Result<(), super::EngineError> {
+    /// Type-check every dependency path in the graph. A node is legal only if
+    /// the chain of nodes leading to it establishes what it requires, so each
+    /// path is checked in full rather than node by node.
+    pub fn validate_contracts(&self) -> Result<(), super::EngineError> {
         let mut paths = BTreeMap::<String, Vec<PipelineNode>>::new();
         for node in self.topological_nodes()? {
             if node.after.len() > 1 {
@@ -135,13 +134,8 @@ impl PipelineGraph {
                 .and_then(|id| paths.get(id))
                 .cloned()
                 .unwrap_or_default();
-            path.push(node.node.clone());
-            ExecutablePipeline {
-                nodes: path.clone(),
-                budget: budget.clone(),
-                max_retries,
-            }
-            .validate()?;
+            path.push(node.node);
+            validate_nodes(&path, SymbolicProjection::default())?;
             paths.insert(node.id, path);
         }
         Ok(())
@@ -225,50 +219,56 @@ impl ExecutablePipeline {
         Ok(pipeline)
     }
 
-    pub(crate) fn flattened_nodes(&self) -> Vec<PipelineNode> {
-        fn append(nodes: &[PipelineNode], out: &mut Vec<PipelineNode>) {
-            for node in nodes {
-                match node {
-                    PipelineNode::SubPipeline(inner) => append(inner, out),
-                    other => out.push(other.clone()),
-                }
-            }
-        }
-        let mut out = Vec::new();
-        append(&self.nodes, &mut out);
-        out
-    }
-
-    fn nested(&self, nodes: &[PipelineNode]) -> Self {
-        Self {
-            nodes: nodes.to_vec(),
-            budget: self.budget.clone(),
-            max_retries: self.max_retries,
-        }
-    }
-
-    fn terminal_block(&self) -> Option<BlockType> {
-        self.flattened_nodes().last().and_then(|node| match node {
-            PipelineNode::Block(block)
-            | PipelineNode::InjectedBlock { block, .. }
-            | PipelineNode::FanOut { block, .. } => Some(*block),
-            PipelineNode::FanOutPipeline { nodes, .. } => self.nested(nodes).terminal_block(),
-            PipelineNode::SubPipeline(_) => None,
-        })
+    pub(crate) fn flattened_nodes(&self) -> Vec<&PipelineNode> {
+        flattened(&self.nodes)
     }
 
     pub fn validate(&self) -> Result<(), super::EngineError> {
-        self.validate_from(SymbolicProjection::default()).map(|_| ())
+        validate_nodes(&self.nodes, SymbolicProjection::default()).map(|_| ())
     }
+}
 
-    fn validate_from(
-        &self,
-        mut p: SymbolicProjection,
-    ) -> Result<SymbolicProjection, super::EngineError> {
-        let nodes = self.flattened_nodes();
-        if nodes.is_empty() {
-            return Err(super::EngineError::IllTyped(BlockType::Thought));
+/// A pipeline's steps in execution order, lent from the pipeline that owns
+/// them. The static checker walks this repeatedly — once per nesting level,
+/// once per replica of a fan-out sub-pipeline — so materializing it used to
+/// deep-copy every injected payload and nested node list each time.
+fn flattened(nodes: &[PipelineNode]) -> Vec<&PipelineNode> {
+    fn append<'a>(nodes: &'a [PipelineNode], out: &mut Vec<&'a PipelineNode>) {
+        for node in nodes {
+            match node {
+                PipelineNode::SubPipeline(inner) => append(inner, out),
+                other => out.push(other),
+            }
         }
+    }
+    let mut out = Vec::new();
+    append(nodes, &mut out);
+    out
+}
+
+fn terminal_block(nodes: &[PipelineNode]) -> Option<BlockType> {
+    flattened(nodes).last().and_then(|node| match node {
+        PipelineNode::Block(block)
+        | PipelineNode::InjectedBlock { block, .. }
+        | PipelineNode::FanOut { block, .. } => Some(*block),
+        PipelineNode::FanOutPipeline { nodes, .. } => terminal_block(nodes),
+        PipelineNode::SubPipeline(_) => None,
+    })
+}
+
+/// Type-check `nodes` against the material `p` already guarantees, returning
+/// what is available afterwards. Free-standing over a slice so a nested
+/// sub-pipeline is checked in place rather than by synthesizing an owned
+/// `ExecutablePipeline` around a copy of its nodes.
+fn validate_nodes(
+    nodes: &[PipelineNode],
+    mut p: SymbolicProjection,
+) -> Result<SymbolicProjection, super::EngineError> {
+    let nodes = flattened(nodes);
+    if nodes.is_empty() {
+        return Err(super::EngineError::IllTyped(BlockType::Thought));
+    }
+    {
         for node in &nodes {
             let block = match node {
                 PipelineNode::Block(block) => *block,
@@ -286,9 +286,7 @@ impl ExecutablePipeline {
                     if *samples == 0 {
                         return Err(super::EngineError::EmptyFanOut);
                     }
-                    let nested = self.nested(nodes);
-                    if nested
-                        .flattened_nodes()
+                    if flattened(nodes)
                         .iter()
                         .any(|node| matches!(node, PipelineNode::InjectedBlock { .. }))
                     {
@@ -300,9 +298,8 @@ impl ExecutablePipeline {
                     // position, so its first node inherits the projection
                     // established by the outer pipeline; the replica's own
                     // first node was already checked against `p`.
-                    nested.validate_from(p.clone())?;
-                    nested
-                        .terminal_block()
+                    validate_nodes(nodes, p.clone())?;
+                    terminal_block(nodes)
                         .ok_or(super::EngineError::IllTyped(BlockType::Aggregate))?
                 }
                 PipelineNode::SubPipeline(_) => unreachable!("sub-pipelines are flattened"),
@@ -317,9 +314,7 @@ impl ExecutablePipeline {
                 PipelineNode::FanOutPipeline {
                     strategy, nodes, ..
                 } => {
-                    let terminal = self
-                        .nested(nodes)
-                        .terminal_block()
+                    let terminal = terminal_block(nodes)
                         .ok_or(super::EngineError::IllTyped(BlockType::Aggregate))?;
                     join_admits(*strategy, terminal)?;
                 }
@@ -327,17 +322,15 @@ impl ExecutablePipeline {
             }
             p.advance(block);
         }
-        Ok(p)
     }
+    Ok(p)
 }
 
 /// A join strategy constrains what its replicas may be: only Decisions can be
 /// voted on, and only commuting artifacts can be unioned.
 fn join_admits(strategy: Strategy, block: BlockType) -> Result<(), super::EngineError> {
     match strategy {
-        Strategy::Vote if block != BlockType::Decision => {
-            Err(super::EngineError::IllTyped(block))
-        }
+        Strategy::Vote if block != BlockType::Decision => Err(super::EngineError::IllTyped(block)),
         Strategy::Union if !block.commutes() => Err(super::EngineError::IllTyped(block)),
         _ => Ok(()),
     }

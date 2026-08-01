@@ -86,8 +86,7 @@ pub fn apply(projection: &Projection, id: &ActId, artifact: &Artifact) -> Projec
             p = apply(&p, id, &x.result);
             // Read through `Deref`: taking `&mut` to inspect a field is what
             // `ReadOnly` exists to prevent.
-            advance_pipeline =
-                p.control.pipeline_position != projection.control.pipeline_position;
+            advance_pipeline = p.control.pipeline_position != projection.control.pipeline_position;
             p.control.get_mut().pipeline_position = projection.control.pipeline_position;
             p.aggregations
                 .get_mut()

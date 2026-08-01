@@ -1,6 +1,6 @@
 use crate::{
-    parent_path, ActId, Aggregate, Artifact, Execution, FoldError, Outcome, Projection, Strategy,
-    TraceView,
+    parent_path, ActId, Aggregate, Artifact, Execution, FoldError, Outcome, Projection,
+    StageVersions, Strategy, TraceView,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,7 +16,45 @@ pub struct VoteAnalysis {
     pub used_margin_shortcut: bool,
 }
 
+/// Tally a distribution, optionally omitting one sibling, and return the
+/// classes ranked by votes. Counting borrows the class strings from the
+/// distribution: the tally is transient, so leave-one-out used to allocate a
+/// fresh copy of every class for every sibling it removed.
+///
+/// Stable lexical tie-breaking makes deterministic aggregation replayable.
+/// This is the one place the rule is stated; [`crate::vote_winner`] defers to
+/// it so the two cannot disagree about who wins a tie.
+fn ranked_classes<'a>(
+    distribution: &'a BTreeMap<ActId, String>,
+    omit: Option<&ActId>,
+) -> Vec<(&'a str, usize)> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for (id, class) in distribution {
+        if Some(id) != omit {
+            *counts.entry(class.as_str()).or_default() += 1;
+        }
+    }
+    let mut ranked = counts.into_iter().collect::<Vec<_>>();
+    ranked.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
+    ranked
+}
+
+/// The winning class of a distribution under the shared tie-break rule.
+pub fn vote_winner(distribution: &BTreeMap<ActId, String>) -> Option<&str> {
+    ranked_classes(distribution, None)
+        .first()
+        .map(|(class, _)| *class)
+}
+
 pub fn analyze_vote(aggregate: &Aggregate) -> VoteAnalysis {
+    let unanimous_non_pivotal = || {
+        aggregate
+            .siblings
+            .iter()
+            .cloned()
+            .map(|id| (id, false))
+            .collect()
+    };
     if aggregate.strategy != Strategy::Vote {
         return VoteAnalysis {
             winner: None,
@@ -24,54 +62,32 @@ pub fn analyze_vote(aggregate: &Aggregate) -> VoteAnalysis {
             runner_up_votes: 0,
             agreement_numerator: 0,
             agreement_denominator: aggregate.distribution.len(),
-            pivotal: aggregate
-                .siblings
-                .iter()
-                .cloned()
-                .map(|id| (id, false))
-                .collect(),
+            pivotal: unanimous_non_pivotal(),
             used_margin_shortcut: false,
         };
     }
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for class in aggregate.distribution.values() {
-        *counts.entry(class.clone()).or_default() += 1;
-    }
-    // Stable lexical tie-breaking makes deterministic aggregation replayable.
-    let mut ranked: Vec<_> = counts.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let winner = ranked.first().map(|x| x.0.clone());
-    let winning_votes = ranked.first().map_or(0, |x| x.1);
-    let runner_up_votes = ranked.get(1).map_or(0, |x| x.1);
+    let ranked = ranked_classes(&aggregate.distribution, None);
+    let winner = ranked.first().map(|(class, _)| *class);
+    let winning_votes = ranked.first().map_or(0, |(_, votes)| *votes);
+    let runner_up_votes = ranked.get(1).map_or(0, |(_, votes)| *votes);
+    // A two-vote margin cannot be overturned by removing one sibling, so the
+    // leave-one-out pass is skipped entirely.
     let shortcut = winning_votes.saturating_sub(runner_up_votes) >= 2;
     let pivotal = if shortcut {
-        aggregate
-            .siblings
-            .iter()
-            .cloned()
-            .map(|id| (id, false))
-            .collect()
+        unanimous_non_pivotal()
     } else {
         aggregate
             .siblings
             .iter()
-            .cloned()
             .map(|removed| {
-                let mut remaining: BTreeMap<String, usize> = BTreeMap::new();
-                for (id, class) in &aggregate.distribution {
-                    if id != &removed {
-                        *remaining.entry(class.clone()).or_default() += 1;
-                    }
-                }
-                let mut reranked: Vec<_> = remaining.into_iter().collect();
-                reranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                let next = reranked.first().map(|x| x.0.clone());
-                (removed, next != winner)
+                let next = ranked_classes(&aggregate.distribution, Some(removed));
+                let next = next.first().map(|(class, _)| *class);
+                (removed.clone(), next != winner)
             })
             .collect()
     };
     VoteAnalysis {
-        winner,
+        winner: winner.map(str::to_owned),
         winning_votes,
         runner_up_votes,
         agreement_numerator: winning_votes,
@@ -81,13 +97,10 @@ pub fn analyze_vote(aggregate: &Aggregate) -> VoteAnalysis {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-pub struct StageKey {
-    pub render: String,
-    pub serialize: String,
-    pub parse: String,
-    pub validate: String,
-}
+/// Stage evaluations are grouped by the exact boundary-policy versions an
+/// actum ran under, which is what [`StageVersions`] already is. Kept as an
+/// alias so the wire shape of a `TraceEvaluation` is unchanged.
+pub type StageKey = StageVersions;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StageEvaluation {
@@ -145,13 +158,10 @@ pub fn evaluate_trace<V: TraceView>(view: &V, ids: &[ActId]) -> TraceEvaluation 
                     .or_default() += 1;
             }
         }
-        let key = StageKey {
-            render: actum.metadata.stages.render.clone(),
-            serialize: actum.metadata.stages.serialize.clone(),
-            parse: actum.metadata.stages.parse.clone(),
-            validate: actum.metadata.stages.validate.clone(),
-        };
-        let stage = report.stages.entry(key).or_default();
+        let stage = report
+            .stages
+            .entry(actum.metadata.stages.clone())
+            .or_default();
         stage.attempts += 1;
         stage.cost_micros = stage.cost_micros.saturating_add(actum.metadata.cost_micros);
         stage.latency_ms = stage.latency_ms.saturating_add(actum.metadata.latency_ms);
@@ -249,9 +259,8 @@ pub fn evaluate_actum_branch_performance<V: TraceView>(
     Ok(all
         .into_iter()
         .map(|id| {
-            let (containing, siblings): (Vec<_>, Vec<_>) = paths
-                .iter()
-                .partition(|(_, path)| path.contains(&id));
+            let (containing, siblings): (Vec<_>, Vec<_>) =
+                paths.iter().partition(|(_, path)| path.contains(&id));
             let mut performance = ActumBranchPerformance {
                 containing_branches: containing.len() as u64,
                 sibling_branches: siblings.len() as u64,

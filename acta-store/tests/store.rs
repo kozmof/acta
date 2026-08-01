@@ -1,5 +1,6 @@
 use acta_core::*;
 use acta_store::*;
+use std::sync::Arc;
 
 fn prepare_fixture<S: ActaStore>(store: &S, actum: &mut Actum) {
     let projection = if let Some(old) = &actum.supersedes {
@@ -38,7 +39,7 @@ fn prepare_fixture<S: ActaStore>(store: &S, actum: &mut Actum) {
 
 fn append_fixture<S: ActaStore>(store: &mut S, actum: &mut Actum) {
     prepare_fixture(store, actum);
-    store.append(actum.clone()).unwrap();
+    store.append(Arc::new(actum.clone())).unwrap();
 }
 
 #[test]
@@ -92,9 +93,7 @@ fn branches_refold_without_leaking() {
 fn every_head_replays_against_its_session() {
     let mut store = MemoryStore::new();
     let mut session = Session::new("goal");
-    store
-        .bind_root_projection(session.root().clone())
-        .unwrap();
+    store.bind_root_projection(session.root().clone()).unwrap();
     let mut base = Actum::success(
         ActId::root(),
         "base".into(),
@@ -107,7 +106,7 @@ fn every_head_replays_against_its_session() {
         0,
     );
     prepare_fixture(&store, &mut base);
-    append_to_branch(&mut session, &mut store, "main", base.clone()).unwrap();
+    append_to_branch(&mut session, &mut store, "main", Arc::new(base.clone())).unwrap();
     let mut left = Actum::success(
         base.id.clone(),
         "left".into(),
@@ -131,10 +130,10 @@ fn every_head_replays_against_its_session() {
         2,
     );
     prepare_fixture(&store, &mut left);
-    append_to_branch(&mut session, &mut store, "main", left.clone()).unwrap();
+    append_to_branch(&mut session, &mut store, "main", Arc::new(left.clone())).unwrap();
     session.branch("side", base.id).unwrap();
     prepare_fixture(&store, &mut right);
-    append_to_branch(&mut session, &mut store, "side", right.clone()).unwrap();
+    append_to_branch(&mut session, &mut store, "side", Arc::new(right.clone())).unwrap();
 
     let heads = verify_all_heads(&session, &store).unwrap();
     assert_eq!(heads.len(), 2);
@@ -192,7 +191,7 @@ fn store_allows_cross_fiber_ancestor_revisions() {
         14,
     );
     prepare_fixture(&store, &mut cross_fiber);
-    store.append(cross_fiber.clone()).unwrap();
+    store.append(Arc::new(cross_fiber.clone())).unwrap();
     let projection = project(&store, store.root_projection(), &cross_fiber.id).unwrap();
     assert!(projection.active.assumptions.contains_key(&cross_fiber.id));
     assert!(projection.closed.superseded.contains(&old.id));
@@ -207,7 +206,7 @@ fn store_allows_cross_fiber_ancestor_revisions() {
     );
     prepare_fixture(&store, &mut missing);
     assert!(matches!(
-        store.append(missing),
+        store.append(Arc::new(missing)),
         Err(StoreError::MissingSupersedes(_))
     ));
 
@@ -232,7 +231,7 @@ fn store_allows_cross_fiber_ancestor_revisions() {
     );
     prepare_fixture(&store, &mut wrong_position);
     assert!(matches!(
-        store.append(wrong_position),
+        store.append(Arc::new(wrong_position)),
         Err(StoreError::SupersedesNotAncestor { .. })
     ));
 }
@@ -253,7 +252,7 @@ fn store_rejects_semantically_invalid_artifacts() {
     );
     prepare_fixture(&store, &mut invalid);
     assert!(matches!(
-        store.append(invalid),
+        store.append(Arc::new(invalid)),
         Err(StoreError::Semantic(Reject { rule, .. })) if rule == "content.presence"
     ));
 }
@@ -286,16 +285,27 @@ fn store_reconstructs_recorded_visibility_for_ref_closure() {
     );
     append_fixture(&mut store, &mut second);
     let projection = project(&store, &Projection::new("goal"), &second.id).unwrap();
-    let unbounded = acta_boundary::render_active_budgeted(&projection, BlockType::Critique, 0);
-    let token_budget = unbounded
+    // Predict with the same policy the store will re-run when it validates the
+    // critique below, so the budget this test derives is the budget that
+    // actually applies.
+    let render = |token_budget| {
+        acta_boundary::render_trace_budgeted(
+            &store,
+            &projection,
+            &second.id,
+            BlockType::Critique,
+            token_budget,
+        )
+        .unwrap()
+    };
+    let token_budget = render(0)
         .material
         .iter()
         .map(|item| item.content.len())
         .min()
         .unwrap()
         .div_ceil(4) as u64;
-    let context =
-        acta_boundary::render_active_budgeted(&projection, BlockType::Critique, token_budget);
+    let context = render(token_budget);
     assert_eq!(context.material.len(), 1);
     let hidden = [first.id.clone(), second.id.clone()]
         .into_iter()
@@ -319,7 +329,7 @@ fn store_reconstructs_recorded_visibility_for_ref_closure() {
     );
     prepare_fixture(&store, &mut critique);
     assert!(matches!(
-        store.append(critique),
+        store.append(Arc::new(critique)),
         Err(StoreError::Semantic(Reject { rule, .. })) if rule == "ref.closure"
     ));
 }
@@ -327,7 +337,7 @@ fn store_reconstructs_recorded_visibility_for_ref_closure() {
 #[test]
 fn store_rejects_incomplete_stage_metadata() {
     let mut metadata = Metadata::default();
-    metadata.stages.render.clear();
+    metadata.stages.render = "".into();
     let actum = Actum::success(
         ActId::root(),
         "bad-metadata".into(),
@@ -339,7 +349,7 @@ fn store_rejects_incomplete_stage_metadata() {
         33,
     );
     assert!(matches!(
-        MemoryStore::new().append(actum),
+        MemoryStore::new().append(Arc::new(actum)),
         Err(StoreError::Metadata(_))
     ));
 }
@@ -395,7 +405,7 @@ fn store_rejects_unknown_parse_and_serialize_versions() {
             metadata,
             41,
         );
-        let result = MemoryStore::new().append(actum);
+        let result = MemoryStore::new().append(Arc::new(actum));
         assert!(matches!(
             result,
             Err(StoreError::ParsePolicy(_)) | Err(StoreError::SerializePolicy(_))
@@ -417,7 +427,7 @@ fn store_rejects_unknown_parse_and_serialize_versions() {
         42,
     );
     assert!(matches!(
-        MemoryStore::new().append(failed),
+        MemoryStore::new().append(Arc::new(failed)),
         Err(StoreError::RenderPolicy(_))
     ));
 }
@@ -435,7 +445,7 @@ fn store_requires_and_verifies_every_live_input_identity() {
         49,
     );
     assert!(matches!(
-        MemoryStore::new().append(missing),
+        MemoryStore::new().append(Arc::new(missing)),
         Err(StoreError::Metadata(detail)) if detail == "missing input identity"
     ));
 
@@ -468,7 +478,7 @@ fn store_requires_and_verifies_every_live_input_identity() {
         50,
     );
     assert!(matches!(
-        MemoryStore::new().append(actum),
+        MemoryStore::new().append(Arc::new(actum)),
         Err(StoreError::InputHashMismatch)
     ));
 }
@@ -495,7 +505,7 @@ fn store_rejects_pinned_tool_call_with_empty_input() {
     );
     prepare_fixture(&store, &mut actum);
     assert!(matches!(
-        store.append(actum),
+        store.append(Arc::new(actum)),
         Err(StoreError::Provenance(_))
     ));
 }

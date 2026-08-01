@@ -4,9 +4,10 @@
 use crate::scheduler::{ControlDirective, ProposeCache, Scheduler};
 use crate::{ExecutablePipeline, GraphRunReport, PipelineGraph, PipelineNode, RunReport};
 use acta_boundary::StringPropose;
-use acta_core::*;
+use acta_core::{ActId, Actum, Artifact, Projection, Route, VoteAnalysis};
 use acta_store::ActaStore;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Why a graph run stopped before its last layer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -125,7 +126,7 @@ where
         node: &PipelineNode,
         budget: &super::Budget,
         max_retries: usize,
-    ) -> Result<(Actum, Option<VoteAnalysis>), super::EngineError> {
+    ) -> Result<(Arc<Actum>, Option<VoteAnalysis>), super::EngineError> {
         Ok(match node {
             PipelineNode::Block(block) => (
                 self.propose_one(parent, *block, None, 0, max_retries, budget)
@@ -165,7 +166,7 @@ where
                     max_retries,
                 };
                 let composed = self.run_composed_step(parent, 0, &pipeline).await?;
-                let actum = self.store.get(&composed.tip).cloned().ok_or_else(|| {
+                let actum = self.store.share(&composed.tip).ok_or_else(|| {
                     super::EngineError::System("composed graph tip is missing".into())
                 })?;
                 (actum, None)
@@ -187,7 +188,7 @@ where
         self.session
             .verify_version()
             .map_err(super::EngineError::System)?;
-        graph.validate_contracts(budget, max_retries)?;
+        graph.validate_contracts()?;
         self.initialize_accounting();
         let base = self
             .session
@@ -247,13 +248,13 @@ where
                     // Later layers still depend on this node's tip, so only an
                     // explicit Halt stops the graph.
                     let target = match self.control_directive(&actum) {
-                        ControlDirective::Continue => break Ok(actum.id),
+                        ControlDirective::Continue => break Ok(actum.id.clone()),
                         ControlDirective::Halt => {
                             stopped = Some(StopReason::Halted);
-                            break Ok(actum.id);
+                            break Ok(actum.id.clone());
                         }
                         ControlDirective::Repeat => {
-                            next_parent = actum.id;
+                            next_parent = actum.id.clone();
                             if let Err(error) = self.gate(budget) {
                                 break Err(error);
                             }

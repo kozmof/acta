@@ -5,9 +5,13 @@
 use crate::scheduler::{ProposeCache, Scheduler};
 use crate::VisibilityAblationRun;
 use acta_boundary::StringPropose;
-use acta_core::*;
+use acta_core::{
+    identified, parent_path, structural_cone, ActId, Actum, Artifact, BlockType, InputKind,
+    Metadata, ProducerKind,
+};
 use acta_store::ActaStore;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 impl<S, P, C> Scheduler<'_, S, P, C>
 where
@@ -63,16 +67,21 @@ where
         let base = self
             .store
             .get(target)
-            .ok_or_else(|| {
-                super::EngineError::System(format!("unknown ablation target {target}"))
-            })?
+            .ok_or_else(|| super::EngineError::System(format!("unknown ablation target {target}")))?
             .parent
             .clone();
+        // Shares, not copies: the loop below appends through `&mut self`, so
+        // the read borrow of the store has to be released first. Deep-copying
+        // every artifact on the suffix was the price of doing that.
         let suffix = path
             .into_iter()
             .skip_while(|actum| actum.id != *target)
             .skip(1)
-            .cloned()
+            .map(|actum| {
+                self.store
+                    .share(&actum.id)
+                    .unwrap_or_else(|| Arc::new(actum.clone()))
+            })
             .collect::<Vec<_>>();
         self.session.branch(new_branch, base.clone())?;
         let mut cursor = base.clone();
@@ -97,7 +106,8 @@ where
                 _ => true,
             };
             let actum = if invalidated.contains(&source.id) && stochastic {
-                self.repropose(&source, &cursor, budget, max_retries).await?
+                self.repropose(&source, &cursor, budget, max_retries)
+                    .await?
             } else {
                 self.replay(&source, &cursor, &remapped)?
             };
@@ -127,7 +137,7 @@ where
         cursor: &ActId,
         budget: &super::Budget,
         max_retries: usize,
-    ) -> Result<Actum, super::EngineError> {
+    ) -> Result<Arc<Actum>, super::EngineError> {
         if !self.producer_matches(source) {
             return Err(super::EngineError::ProducerUnavailable(format!(
                 "actum {} requires {:?} model={:?} sampling={:?}; configured producer is {:?} model={} sampling={}",
@@ -170,7 +180,7 @@ where
         source: &Actum,
         cursor: &ActId,
         remapped: &BTreeMap<ActId, ActId>,
-    ) -> Result<Actum, super::EngineError> {
+    ) -> Result<Arc<Actum>, super::EngineError> {
         let original = source.artifact.as_ref().ok_or_else(|| {
             super::EngineError::System(format!("path actum {} has no artifact", source.id))
         })?;
@@ -196,15 +206,15 @@ where
             &context,
             &("visibility-replay", &source.id),
         );
-        let replayed = Actum::success(
+        let replayed = Arc::new(Actum::success(
             cursor.clone(),
             input_hash,
             artifact,
             None,
             metadata,
             source.timestamp_ms,
-        );
-        self.store.append(replayed.clone())?;
+        ));
+        self.store.append(Arc::clone(&replayed))?;
         self.session.record(&replayed);
         self.successful += 1;
         Ok(replayed)

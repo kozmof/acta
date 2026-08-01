@@ -2,9 +2,14 @@
 //! Proposal, aggregation, pipeline execution, and ablation each extend this
 //! type from their own module.
 
-use acta_boundary::{StringProposal, StringPropose, PARSE_VERSION, RENDER_POLICY_VERSION,
-    SERIALIZE_TEMPLATE_VERSION, VALIDATE_VERSION};
-use acta_core::*;
+use acta_boundary::{
+    StringProposal, StringPropose, PARSE_VERSION, RENDER_POLICY_VERSION,
+    SERIALIZE_TEMPLATE_VERSION, VALIDATE_VERSION,
+};
+use acta_core::{
+    identified, ActId, Actum, Artifact, BlockType, ComposedStep, Context, Execution, InputKind,
+    Metadata, Outcome, Projection, Reject, Route, Severity, StageVersions, ToolCall, VoteAnalysis,
+};
 use acta_store::{ActaStore, Session};
 use async_trait::async_trait;
 use std::collections::{BTreeMap, BTreeSet};
@@ -152,11 +157,19 @@ where
     P: StringPropose + 'static,
     C: ProposeCache,
 {
-    pub fn new(store: &'a mut S, session: &'a mut Session, producer: Arc<P>, cache: &'a C) -> Self {
-        store
-            .bind_root_projection(session.root().clone())
-            .expect("scheduler store root must match its non-empty session");
-        Self {
+    /// Bind a scheduler to a store and session.
+    ///
+    /// Fails when the store already holds acta folded from a different root
+    /// than the session declares — a mismatch that would silently reproject
+    /// every subsequent commit against the wrong initial state.
+    pub fn new(
+        store: &'a mut S,
+        session: &'a mut Session,
+        producer: Arc<P>,
+        cache: &'a C,
+    ) -> Result<Self, super::EngineError> {
+        store.bind_root_projection(session.root().clone())?;
+        Ok(Self {
             store,
             session,
             producer,
@@ -169,7 +182,7 @@ where
             cost_micros: 0,
             composed_step: None,
             prefetched: BTreeMap::new(),
-        }
+        })
     }
 
     pub fn with_ranker(mut self, ranker: Arc<dyn RankValue>) -> Self {
@@ -300,8 +313,17 @@ where
         reject: Reject,
         metadata: Metadata,
     ) -> Result<(), super::EngineError> {
-        let failed = Actum::failure(parent, input_hash, block, reject, metadata, now_ms());
-        self.store.append(failed.clone())?;
+        // The rejected completion and any pinned tool output ride along in
+        // `metadata`, so this envelope can be large; the store takes a share.
+        let failed = Arc::new(Actum::failure(
+            parent,
+            input_hash,
+            block,
+            reject,
+            metadata,
+            now_ms(),
+        ));
+        self.store.append(Arc::clone(&failed))?;
         self.session.record(&failed);
         self.failed += 1;
         Ok(())
@@ -350,12 +372,33 @@ pub(crate) fn with_effects(
     latency_ms: u64,
     tool_calls: Vec<ToolCall>,
 ) -> Metadata {
+    into_effects(
+        base.clone(),
+        raw_rejected,
+        retry_count,
+        cost_micros,
+        latency_ms,
+        tool_calls,
+    )
+}
+
+/// [`with_effects`] for a caller that is done with the envelope. A retry loop
+/// reuses its identity across attempts and must borrow; a terminal commit does
+/// not, and moving spares it a `Metadata` copy per actum.
+pub(crate) fn into_effects(
+    base: Metadata,
+    raw_rejected: Option<String>,
+    retry_count: u64,
+    cost_micros: u64,
+    latency_ms: u64,
+    tool_calls: Vec<ToolCall>,
+) -> Metadata {
     Metadata {
         raw_rejected,
         retry_count,
         cost_micros,
         latency_ms,
         tool_calls,
-        ..base.clone()
+        ..base
     }
 }
