@@ -50,7 +50,14 @@ fn prepare_fixture<S: ActaStore>(store: &S, actum: &mut Actum) {
     .unwrap();
     let nonce = actum.input_hash.clone();
     let mut metadata = actum.metadata.clone();
-    metadata.input_identity = Some(InputIdentity::new(InputKind::Proposal, &context, &nonce));
+    let kind = if precondition_satisfied(actum.block_type(), &context) {
+        InputKind::Proposal
+    } else {
+        // Some low-level store fixtures deliberately construct isolated
+        // positions; identify those as synthetic visibility replays.
+        InputKind::VisibilityReplay
+    };
+    metadata.input_identity = Some(InputIdentity::new(kind, &context, &nonce));
     let input = input_hash(actum.block_type(), &projection, &metadata).unwrap();
     *actum = Actum::success(
         actum.parent.clone(),
@@ -561,4 +568,38 @@ fn store_rejects_pinned_tool_call_with_empty_input() {
         store.append(Arc::new(actum)),
         Err(StoreError::Provenance(_))
     ));
+}
+
+#[test]
+fn store_rejects_block_without_consumed_material() {
+    let mut store = MemoryStore::new();
+    let projection = store.root_projection().clone();
+    let context =
+        render_trace_budgeted(&store, &projection, &ActId::root(), BlockType::Claim, 0).unwrap();
+    let metadata = Metadata {
+        input_identity: Some(InputIdentity::new(
+            InputKind::Proposal,
+            &context,
+            &"missing-input",
+        )),
+        ..Metadata::default()
+    };
+    let input = input_hash(BlockType::Claim, &projection, &metadata).unwrap();
+    let actum = Actum::success(
+        ActId::root(),
+        input,
+        Artifact::Claim(Claim {
+            statement: "unsupported".into(),
+            refuted_by: "counter".into(),
+        }),
+        None,
+        metadata,
+        52,
+    );
+
+    let error = store.append(Arc::new(actum)).unwrap_err();
+    assert!(
+        matches!(&error, StoreError::Semantic(Reject { rule, .. }) if rule == "block.precondition"),
+        "{error:?}"
+    );
 }

@@ -41,7 +41,14 @@ fn append_fixture<S: ActaStore>(store: &mut S, actum: &mut Actum) {
     }
     let nonce = actum.input_hash.clone();
     let mut metadata = actum.metadata.clone();
-    metadata.input_identity = Some(InputIdentity::new(InputKind::Proposal, &context, &nonce));
+    let kind = if precondition_satisfied(actum.block_type(), &context) {
+        InputKind::Proposal
+    } else {
+        // Some low-level store fixtures deliberately construct isolated
+        // positions; identify those as synthetic visibility replays.
+        InputKind::VisibilityReplay
+    };
+    metadata.input_identity = Some(InputIdentity::new(kind, &context, &nonce));
     let input = input_hash(actum.block_type(), &projection, &metadata).unwrap();
     *actum = match &actum.execution {
         Execution::Success => Actum::success(

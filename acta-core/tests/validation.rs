@@ -107,7 +107,7 @@ fn rejects_wrong_target_type_and_empty_content() {
     let error = validate(
         &empty,
         BlockType::Claim,
-        &context(BlockType::Claim, vec![]),
+        &context(BlockType::Claim, vec![(id("thought"), BlockType::Thought)]),
         &projection,
         &view,
         &ActId::root(),

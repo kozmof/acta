@@ -3,10 +3,10 @@ mod ops;
 
 use acta_core::{
     apply_effective_actum, apply_version, canonical_hash, input_hash, is_ancestor, mark_superseded,
-    parent_path, project, validate, verify_actum, ActId, Actum, Artifact, BlockType, ComposedStep,
-    Context, EvidenceSource, FoldError, IntegrityError, Projection, Reject, RenderTraceError,
-    TraceView, ValidationView, PARSE_VERSION, RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION,
-    VALIDATE_VERSION,
+    parent_path, precondition_satisfied, project, validate, verify_actum, ActId, Actum, Artifact,
+    BlockType, ComposedStep, Context, EvidenceSource, FoldError, InputKind, IntegrityError,
+    Projection, Reject, RenderTraceError, TraceView, ValidationView, PARSE_VERSION,
+    RENDER_POLICY_VERSION, SERIALIZE_TEMPLATE_VERSION, VALIDATE_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -344,6 +344,26 @@ impl MemoryStore {
                 self,
                 &actum.parent,
             )?;
+            // Visibility ablation deliberately asks what a downstream move
+            // would do after removing material it originally consumed. Every
+            // ordinary producer and replay path must satisfy the declared
+            // consume contract at its actual recorded position.
+            let visibility_replay = actum
+                .metadata
+                .input_identity
+                .as_ref()
+                .is_some_and(|identity| identity.kind == InputKind::VisibilityReplay);
+            if artifact.block() != BlockType::Aggregate
+                && !visibility_replay
+                && !precondition_satisfied(artifact.block(), &context)
+            {
+                return Err(Reject {
+                    rule: "block.precondition".into(),
+                    field: "context.material".into(),
+                    detail: format!("context supplies none of {:?}", artifact.block().requires()),
+                }
+                .into());
+            }
             self.validate_tool_provenance(actum, artifact)?;
         }
         self.validate_supersedes(actum)

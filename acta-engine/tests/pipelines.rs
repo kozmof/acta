@@ -473,8 +473,11 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
         thought_metadata,
         1,
     );
+    store.append(Arc::new(thought.clone())).unwrap();
+    session.record(&thought);
+    let claim_projection = project(&store, session.root(), &thought.id).unwrap();
     let claim_context =
-        render_trace_budgeted(&store, session.root(), &ActId::root(), BlockType::Claim, 0).unwrap();
+        render_trace_budgeted(&store, &claim_projection, &thought.id, BlockType::Claim, 0).unwrap();
     let claim_metadata = Metadata {
         input_identity: Some(InputIdentity::new(
             InputKind::Proposal,
@@ -483,9 +486,9 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
         )),
         ..Metadata::default()
     };
-    let claim_hash = input_hash(BlockType::Claim, session.root(), &claim_metadata).unwrap();
+    let claim_hash = input_hash(BlockType::Claim, &claim_projection, &claim_metadata).unwrap();
     let claim = Actum::success(
-        ActId::root(),
+        thought.id.clone(),
         claim_hash,
         Artifact::Claim(Claim {
             statement: "c".into(),
@@ -495,14 +498,13 @@ async fn frontier_search_selects_the_highest_scoring_positions() {
         claim_metadata,
         2,
     );
-    store.append(Arc::new(thought.clone())).unwrap();
     store.append(Arc::new(claim.clone())).unwrap();
-    session.record(&thought);
     session.record(&claim);
     session.frontier = [thought.id.clone(), claim.id.clone()].into_iter().collect();
     let cache = InMemoryProposeCache::default();
     let pipeline = ExecutablePipeline::new(
         vec![
+            PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Thought),
             PipelineNode::Block(BlockType::Thought),
         ],

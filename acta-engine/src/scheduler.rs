@@ -157,6 +157,7 @@ pub struct Scheduler<'a, S, P, C> {
     pub(crate) failed: u64,
     pub(crate) cost_micros: u64,
     pub(crate) composed_step: Option<ComposedStep>,
+    pub(crate) proposal_kind: InputKind,
     pub(crate) prefetched: BTreeMap<String, PrefetchedProposal>,
 }
 
@@ -190,6 +191,7 @@ where
             failed: 0,
             cost_micros: 0,
             composed_step: None,
+            proposal_kind: InputKind::Proposal,
             prefetched: BTreeMap::new(),
         })
     }
@@ -299,7 +301,7 @@ where
     ) -> (Metadata, String) {
         identified(
             self.metadata(),
-            InputKind::Proposal,
+            self.proposal_kind.clone(),
             block,
             projection,
             context,

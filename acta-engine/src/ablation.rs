@@ -147,7 +147,9 @@ where
             )));
         }
         let block = source.block_type();
-        if block == BlockType::Aggregate {
+        let previous_kind = self.proposal_kind.clone();
+        self.proposal_kind = InputKind::VisibilityReplay;
+        let result = if block == BlockType::Aggregate {
             let Some(Artifact::Aggregate(aggregate)) = source.artifact.as_ref() else {
                 return Err(super::EngineError::System(format!(
                     "aggregate {} has no payload",
@@ -166,7 +168,9 @@ where
         } else {
             self.propose_one(cursor.clone(), block, None, 0, max_retries, budget)
                 .await
-        }
+        };
+        self.proposal_kind = previous_kind;
+        result
     }
 
     /// Recommit a deterministic artifact on the new branch, rewriting the

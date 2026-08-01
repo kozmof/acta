@@ -33,6 +33,7 @@ pub struct ExecutablePipeline {
     nodes: Vec<PipelineNode>,
     budget: super::Budget,
     max_retries: usize,
+    initial: SymbolicProjection,
 }
 
 #[derive(Clone, Debug)]
@@ -211,6 +212,28 @@ impl ExecutablePipeline {
             nodes,
             budget,
             max_retries,
+            initial: SymbolicProjection::default(),
+        };
+        pipeline.validate()?;
+        Ok(pipeline)
+    }
+
+    /// Construct a pipeline whose addressed starting position is known to
+    /// supply `initial`. Runtime/store validation still checks the concrete
+    /// rendered position before accepting any produced actum.
+    pub fn new_with_material(
+        nodes: Vec<PipelineNode>,
+        budget: super::Budget,
+        max_retries: usize,
+        initial: impl IntoIterator<Item = Material>,
+    ) -> Result<Self, super::EngineError> {
+        let pipeline = Self {
+            nodes,
+            budget,
+            max_retries,
+            initial: SymbolicProjection {
+                available: initial.into_iter().collect(),
+            },
         };
         pipeline.validate()?;
         Ok(pipeline)
@@ -240,6 +263,7 @@ impl ExecutablePipeline {
             nodes: graph.linearize()?,
             budget,
             max_retries,
+            initial: SymbolicProjection::default(),
         };
         pipeline.validate()?;
         Ok(pipeline)
@@ -250,7 +274,7 @@ impl ExecutablePipeline {
     }
 
     pub fn validate(&self) -> Result<(), super::EngineError> {
-        validate_nodes(&self.nodes, SymbolicProjection::default()).map(|_| ())
+        validate_nodes(&self.nodes, self.initial.clone()).map(|_| ())
     }
 }
 

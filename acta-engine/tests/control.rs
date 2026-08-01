@@ -1,4 +1,4 @@
-use acta_core::BlockType;
+use acta_core::{BlockType, Material};
 use acta_engine::{Budget, EngineError, ExecutablePipeline, PipelineNode};
 use std::time::Duration;
 
@@ -39,6 +39,17 @@ fn symbolic_type_check_enforces_claim_and_hypothesis_inputs() {
         .unwrap_err();
         assert!(matches!(pipeline, EngineError::IllTyped(actual) if actual == block));
     }
+}
+
+#[test]
+fn pipeline_can_declare_material_supplied_by_its_starting_position() {
+    let pipeline = ExecutablePipeline::new_with_material(
+        vec![PipelineNode::Block(BlockType::Evidence)],
+        Budget::bounded(1, 0, Duration::from_secs(1)).unwrap(),
+        0,
+        [Material::PendingTest],
+    );
+    assert!(pipeline.is_ok());
 }
 
 #[test]

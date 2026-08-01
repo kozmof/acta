@@ -47,7 +47,7 @@ pub use render::{
     extend_with_siblings, render_trace_budgeted, render_trace_versioned, RenderTraceError,
     UnsupportedRenderPolicy,
 };
-pub use validate::{is_ancestor, validate, Reject, ValidationView};
+pub use validate::{is_ancestor, precondition_satisfied, validate, Reject, ValidationView};
 pub use version::{
     apply_version, block_schema, canonical_hash, canonical_json, APPLY_SEMANTIC_VERSION,
 };
@@ -55,4 +55,4 @@ pub use version::{
 pub const RENDER_POLICY_VERSION: &str = "ancestor-material-v3-budgeted";
 pub const SERIALIZE_TEMPLATE_VERSION: &str = "artifact-wire-json-v2";
 pub const PARSE_VERSION: &str = "serde-json-v2";
-pub const VALIDATE_VERSION: &str = "spec-v3.0-v3";
+pub const VALIDATE_VERSION: &str = "spec-v3.0-v4";

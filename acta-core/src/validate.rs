@@ -70,6 +70,23 @@ fn allowed_refs(artifact: &Artifact, ctx: &Context) -> Result<(), Reject> {
     }
     Ok(())
 }
+
+/// Does the rendered position supply at least one of the block's declared
+/// input materials? Preconditions are disjunctive, matching
+/// [`BlockType::requires`]. Reading the Context (rather than Projection alone)
+/// is essential because structurally inert material such as Thought and
+/// Critique intentionally lives only in the trace.
+pub fn precondition_satisfied(block: BlockType, ctx: &Context) -> bool {
+    let required = block.requires();
+    required.is_empty()
+        || ctx.material.iter().any(|exhibit| {
+            exhibit
+                .block
+                .supplies()
+                .is_some_and(|material| required.contains(&material))
+        })
+}
+
 fn composed_child_of<V: ValidationView>(view: &V, terminal: &ActId, base: &ActId) -> bool {
     let Some(terminal_step) = view.composed_step_of(terminal) else {
         return false;

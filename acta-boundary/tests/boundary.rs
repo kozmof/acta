@@ -118,21 +118,17 @@ fn human_injection_uses_the_same_validation_path() {
         refuted_by: "counter".into(),
     }))
     .unwrap();
-    let context = render_trace_budgeted(
-        &Trace::default(),
-        &Projection::new("goal"),
-        &ActId::root(),
-        BlockType::Claim,
-        0,
-    )
-    .unwrap();
+    let (trace, tip, projection) = one_actum_trace(Artifact::Thought(Thought {
+        text: "reasoning".into(),
+    }));
+    let context = render_trace_budgeted(&trace, &projection, &tip, BlockType::Claim, 0).unwrap();
     let (artifact, metadata) = human_artifact(
         &raw,
         BlockType::Claim,
         &context,
-        &Projection::new("goal"),
+        &projection,
         &View::default(),
-        &ActId::root(),
+        &tip,
     )
     .unwrap();
     assert_eq!(artifact.block(), BlockType::Claim);
