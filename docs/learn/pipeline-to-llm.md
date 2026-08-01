@@ -204,7 +204,7 @@ After the call, Acta:
 6. Checks target type and lifecycle state, such as whether a Test target is an active Claim or Hypothesis.
 7. Checks block-specific rules, such as `GoTo` naming a parent-path ancestor.
 
-The model proposes an artifact; it never edits the projection directly. Only the engine commits the validated artifact through `apply`.
+The model proposes an artifact. It never edits the projection directly. Only the engine commits the validated artifact through `apply`.
 
 ## 8. Success, failure, retries, and caching
 
@@ -212,8 +212,8 @@ On success, Acta records an immutable actum containing the artifact, parent, ref
 
 On parse or validation failure:
 
-- a failure actum is recorded with the rejected raw response;
-- the projection is unchanged;
+- a failure actum is recorded with the rejected raw response
+- the projection is unchanged
 - the scheduler may retry up to the pipeline’s configured retry limit.
 
 Normal non-fan-out proposals are cached by a key covering the block, input projection, rendered context, producer/model settings, render budget, stage versions, and typed variation. A cache hit skips the model call but still decodes, validates, and commits the cached proposal.

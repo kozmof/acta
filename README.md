@@ -1,10 +1,10 @@
 # Acta
 
-Acta is an auditable reasoning pipeline for immutable, content-addressed records. Pipelines produce typed artifacts; the trusted kernel validates them, folds them into projections, and the store persists a replayable trace.
+Acta is a reasoning engine that records each step in an auditable trace. Pipelines produce typed, immutable artifacts. The trusted kernel validates them, folds them into projections, and stores them for replay.
 
 ## Workspace architecture
 
-- `acta-core`: pure domain model, contracts, validation, integrity, folding, and deterministic render policy; no I/O or async runtime.
+- `acta-core`: pure domain model, contracts, validation, integrity, folding, and deterministic render policy. No I/O or async runtime.
 - `acta-boundary`: producer interfaces, LLM adapters, parsing, and aggregation policies.
 - `acta-store`: memory and JSONL persistence, replay, snapshots, branches, merge, and rebase.
 - `acta-engine`: checked pipelines, scheduling, budgets, retries, fan-out, control flow, and ablation.
@@ -19,17 +19,17 @@ The dependency direction is `core <- store`, `core <- boundary`, and `store + bo
 - `BlockType` is the single source of preconditions, products, invalidations, and target contracts.
 - `Budget::bounded` and `ExecutablePipeline::new` reject invalid state before execution.
 - Stores verify envelope integrity, policy versions, input identity, references, and artifact semantics before append.
-- Projections use persistent collections and shared immutable values; traversal borrows graph records and clones IDs only when an owned result requires them.
+- Projections use persistent collections and shared immutable values. Traversal borrows graph records and clones IDs only when an owned result requires them.
 
 ## Minimal use
 
 Create a `Session`, bind a store to `session.root()`, construct a bounded `Budget`, and create a checked `ExecutablePipeline`. Run it through `Scheduler` with a producer and cache. See the guide below for the complete proposal-to-commit path.
 
-The CLI accepts `heads`, `fold`, `ablate`, `visibility-ablate`, `diff`, `branch`, `pivotality`, and `run`. Run `acta` without arguments for exact forms. Real runs use `ACTA_API_KEY`, `ACTA_MODEL`, and `ACTA_ENDPOINT`; token-price environment variables are optional.
+The CLI accepts `heads`, `fold`, `ablate`, `visibility-ablate`, `diff`, `branch`, `pivotality`, and `run`. Run `acta` without arguments for exact forms. Real runs use `ACTA_API_KEY`, `ACTA_MODEL`, and `ACTA_ENDPOINT`. Token-price environment variables are optional.
 
 ## Persistence and concurrency
 
-`MemoryStore` is process-local. `JsonlStore` refreshes records appended by other writers and validates under the append lock, syncs data, and rolls back a torn write to the prior length. Multiple writers are serialized and validate against the latest committed suffix. A handle used only for reading remains a snapshot; reopen it to discover records appended by another process. Session JSON and trace JSONL are separate files, so callers must persist the session after operations that commit records, including error paths.
+`MemoryStore` is process-local. `JsonlStore` refreshes records appended by other writers and validates under the append lock, syncs data, and rolls back a torn write to the prior length. Multiple writers are serialized and validate against the latest committed suffix. A handle used only for reading remains a snapshot. Reopen it to discover records appended by another process. Session JSON and trace JSONL are separate files, so callers must persist the session after operations that commit records, including error paths.
 
 Normal open revalidates current boundary semantics. `open_trusted_historical` is an explicit migration mode that checks envelope and graph integrity without rerunning historical boundary semantics. Do not use it for untrusted input.
 
@@ -257,7 +257,7 @@ After the call, Acta:
 6. Checks target type and lifecycle state, such as whether a Test target is an active Claim or Hypothesis.
 7. Checks block-specific rules, such as `GoTo` naming a parent-path ancestor.
 
-The model proposes an artifact; it never edits the projection directly. Only the engine commits the validated artifact through `apply`.
+The model proposes an artifact. It never edits the projection directly. Only the engine commits the validated artifact through `apply`.
 
 ## 8. Success, failure, retries, and caching
 
@@ -265,8 +265,8 @@ On success, Acta records an immutable actum containing the artifact, parent, ref
 
 On parse or validation failure:
 
-- a failure actum is recorded with the rejected raw response;
-- the projection is unchanged;
+- a failure actum is recorded with the rejected raw response
+- the projection is unchanged
 - the scheduler may retry up to the pipeline’s configured retry limit.
 
 Normal non-fan-out proposals are cached by a key covering the block, input projection, rendered context, producer/model settings, render budget, stage versions, and typed variation. A cache hit skips the model call but still decodes, validates, and commits the cached proposal.
