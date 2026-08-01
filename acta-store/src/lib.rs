@@ -9,6 +9,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -65,23 +66,95 @@ pub trait ActaStore: TraceView + ValidationView {
     fn root_projection(&self) -> &Projection;
     fn bind_root_projection(&mut self, root: Projection) -> Result<(), StoreError>;
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct MemoryStore {
     acta: BTreeMap<ActId, Actum>,
     root: Projection,
+    /// Memoized folds, keyed by tip. Acta are immutable and an actum's
+    /// ancestry never changes, so an entry stays correct for the life of the
+    /// store; only rebinding the root can invalidate it.
+    projections: Mutex<BTreeMap<ActId, Projection>>,
 }
+
+impl Clone for MemoryStore {
+    fn clone(&self) -> Self {
+        // The memo is a pure cache, so a clone starts cold rather than
+        // carrying a lock across.
+        Self::with_acta(self.acta.clone(), self.root.clone())
+    }
+}
+
 impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
     }
     pub fn with_root(root: Projection) -> Self {
+        Self::with_acta(BTreeMap::new(), root)
+    }
+    fn with_acta(acta: BTreeMap<ActId, Actum>, root: Projection) -> Self {
         Self {
-            acta: BTreeMap::new(),
+            acta,
             root,
+            projections: Mutex::new(BTreeMap::new()),
         }
     }
     pub fn acta(&self) -> impl Iterator<Item = &Actum> {
         self.acta.values()
+    }
+
+    /// Fold to `tip`, reusing the nearest memoized ancestor.
+    ///
+    /// Correct because acta are immutable: once an actum exists, its parent
+    /// path is fixed, so a projection computed at it never changes. Effective
+    /// trace normalization is not incremental — a superseding actum re-folds
+    /// the whole prefix — so any suffix carrying one falls back to a full
+    /// fold. This is what keeps loading and validating a trace linear instead
+    /// of quadratic.
+    fn memoized_projection(
+        &self,
+        root: &Projection,
+        tip: &ActId,
+    ) -> Result<Projection, FoldError> {
+        if root != &self.root {
+            return project(self, root, tip);
+        }
+        let mut memo = self
+            .projections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(hit) = memo.get(tip) {
+            return Ok(hit.clone());
+        }
+        let mut suffix = Vec::new();
+        let mut cursor = tip.clone();
+        let mut base = None;
+        let mut seen = BTreeSet::new();
+        while cursor != ActId::root() {
+            if let Some(hit) = memo.get(&cursor) {
+                base = Some(hit.clone());
+                break;
+            }
+            if !seen.insert(cursor.clone()) {
+                return Err(FoldError::Cycle(cursor));
+            }
+            let actum = self
+                .acta
+                .get(&cursor)
+                .ok_or_else(|| FoldError::Unknown(cursor.clone()))?;
+            if actum.supersedes.is_some() {
+                let projection = project(self, root, tip)?;
+                memo.insert(tip.clone(), projection.clone());
+                return Ok(projection);
+            }
+            cursor = actum.parent.clone();
+            suffix.push(actum);
+        }
+        let mut projection = base.unwrap_or_else(|| root.clone());
+        for actum in suffix.into_iter().rev() {
+            projection = apply_effective_actum(&projection, actum);
+            memo.insert(actum.id.clone(), projection.clone());
+        }
+        Ok(projection)
     }
     fn validate_candidate(&self, actum: &Actum) -> Result<(), StoreError> {
         verify_actum(actum)?;
@@ -160,20 +233,13 @@ impl MemoryStore {
                 token_budget,
             )?;
             if let Artifact::Aggregate(aggregate) = artifact {
-                context
-                    .material
-                    .extend(aggregate.siblings.iter().filter_map(|id| {
-                        self.acta
-                            .get(id)
-                            .and_then(|sibling| sibling.artifact.as_ref())
-                            .map(|value| Exhibit {
-                                id: id.clone(),
-                                block: value.block(),
-                                content: serde_json::to_string(value)
-                                    .expect("artifact serialization"),
-                                role: ExhibitRole::TargetCandidate,
-                            })
-                    }));
+                acta_boundary::extend_with_siblings(
+                    &mut context,
+                    aggregate.siblings.iter().filter_map(|id| {
+                        let sibling = self.acta.get(id)?.artifact.as_ref()?;
+                        Some((id, sibling))
+                    }),
+                );
             }
             self.verify_input_identity(actum, &projection, &context)?;
             validate(
@@ -274,6 +340,11 @@ impl MemoryStore {
         Ok(())
     }
     fn projection_for_candidate(&self, actum: &Actum) -> Result<Projection, FoldError> {
+        // Without a replacement the candidate's projection is exactly the fold
+        // at its parent, which the memo already knows.
+        if actum.supersedes.is_none() {
+            return self.memoized_projection(&self.root, &actum.parent);
+        }
         let path = parent_path(self, &actum.parent)?;
         let mut superseded: BTreeSet<_> = path
             .iter()
@@ -341,6 +412,9 @@ impl TraceView for MemoryStore {
     fn get(&self, id: &ActId) -> Option<&Actum> {
         self.acta.get(id)
     }
+    fn project_to(&self, root: &Projection, tip: &ActId) -> Result<Projection, FoldError> {
+        self.memoized_projection(root, tip)
+    }
 }
 impl ValidationView for MemoryStore {
     fn block_of(&self, id: &ActId) -> Option<BlockType> {
@@ -348,13 +422,13 @@ impl ValidationView for MemoryStore {
             .get(id)
             .and_then(|actum| actum.artifact.as_ref().map(Artifact::block))
     }
-    fn parent_of(&self, id: &ActId) -> Option<ActId> {
-        self.acta.get(id).map(|a| a.parent.clone())
+    fn parent_of(&self, id: &ActId) -> Option<&ActId> {
+        self.acta.get(id).map(|actum| &actum.parent)
     }
-    fn composed_step_of(&self, id: &ActId) -> Option<ComposedStep> {
+    fn composed_step_of(&self, id: &ActId) -> Option<&ComposedStep> {
         self.acta
             .get(id)
-            .and_then(|a| a.metadata.composed_step.clone())
+            .and_then(|actum| actum.metadata.composed_step.as_ref())
     }
 }
 impl ActaStore for MemoryStore {
@@ -387,6 +461,12 @@ impl ActaStore for MemoryStore {
     fn bind_root_projection(&mut self, root: Projection) -> Result<(), StoreError> {
         if !self.acta.is_empty() && self.root != root {
             return Err(StoreError::RootImmutable);
+        }
+        if self.root != root {
+            self.projections
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
         }
         self.root = root;
         Ok(())
@@ -438,31 +518,42 @@ impl TraceView for JsonlStore {
     fn get(&self, id: &ActId) -> Option<&Actum> {
         self.memory.get(id)
     }
+    fn project_to(&self, root: &Projection, tip: &ActId) -> Result<Projection, FoldError> {
+        self.memory.project_to(root, tip)
+    }
 }
 impl ValidationView for JsonlStore {
     fn block_of(&self, id: &ActId) -> Option<BlockType> {
         self.memory.block_of(id)
     }
-    fn parent_of(&self, id: &ActId) -> Option<ActId> {
+    fn parent_of(&self, id: &ActId) -> Option<&ActId> {
         self.memory.parent_of(id)
     }
-    fn composed_step_of(&self, id: &ActId) -> Option<ComposedStep> {
+    fn composed_step_of(&self, id: &ActId) -> Option<&ComposedStep> {
         self.memory.composed_step_of(id)
     }
 }
 impl ActaStore for JsonlStore {
+    /// Append one record durably.
+    ///
+    /// The file is locked for the whole write so that the torn-write rollback
+    /// can only ever truncate this writer's own bytes; without the lock a
+    /// concurrent appender's record could be truncated away instead. The lock
+    /// serializes writers, it does not refresh readers: another process that
+    /// appended since this store was opened is invisible until it is reopened.
     fn append(&mut self, actum: Actum) -> Result<(), StoreError> {
         self.memory.validate_candidate(&actum)?;
         let mut encoded = serde_json::to_vec(&actum)?;
         encoded.push(b'\n');
-        let mut f = OpenOptions::new()
+        let mut file = OpenOptions::new()
             .create(true)
             .read(true)
             .append(true)
             .open(&self.path)?;
-        let original_len = f.metadata()?.len();
-        if let Err(error) = f.write_all(&encoded).and_then(|()| f.sync_data()) {
-            let _ = f.set_len(original_len).and_then(|()| f.sync_data());
+        file.lock()?;
+        let original_len = file.metadata()?.len();
+        if let Err(error) = file.write_all(&encoded).and_then(|()| file.sync_data()) {
+            let _ = file.set_len(original_len).and_then(|()| file.sync_data());
             return Err(StoreError::Io(error));
         }
         self.memory.acta.insert(actum.id.clone(), actum);

@@ -34,21 +34,6 @@ pub fn obligations(block: BlockType) -> serde_json::Value {
         BlockType::Output => s!(Output),
     }
 }
-pub fn render<F: Fn(BlockType) -> Vec<Exhibit>>(
-    p: &Projection,
-    b: BlockType,
-    exhibits: F,
-) -> Context {
-    Context {
-        goal: p.goal().to_owned(),
-        move_: Move {
-            block: b,
-            instruction: instruction(b).into(),
-        },
-        material: exhibits(b),
-        obligations: obligations(b),
-    }
-}
 pub fn instruction(b: BlockType) -> &'static str {
     match b {
         BlockType::Thought => "Explore the current goal.",
@@ -93,10 +78,31 @@ impl ProduceError {
         }
     }
 
-    pub fn tool_calls(&self) -> Vec<ToolCall> {
+    pub fn tool_calls(&self) -> &[ToolCall] {
         match self {
-            Self::Effect { tool_calls, .. } => tool_calls.clone(),
-            _ => vec![],
+            Self::Effect { tool_calls, .. } => tool_calls,
+            _ => &[],
+        }
+    }
+
+    /// Take the effects a failed call already paid for. Callers record these
+    /// on a failure actum and then drop the error, so moving beats cloning.
+    pub fn into_effects(self) -> (Self, u64, Vec<ToolCall>) {
+        match self {
+            Self::Effect {
+                message,
+                cost_micros,
+                tool_calls,
+            } => (
+                Self::Effect {
+                    message,
+                    cost_micros,
+                    tool_calls: Vec::new(),
+                },
+                cost_micros,
+                tool_calls,
+            ),
+            other => (other, 0, Vec::new()),
         }
     }
 }
@@ -142,13 +148,18 @@ impl Propose for MockProducer {
             .ok_or(ProduceError::Exhausted)
     }
 }
-pub fn aggregate_vote(siblings: &[(ActId, Artifact)]) -> Result<Artifact, ProduceError> {
+/// One candidate in an aggregation, lent by whoever owns the trace. Leave-one-out
+/// analyses rebuild these lists once per sibling, so borrowing here is what keeps
+/// pivotality from deep-copying every artifact a quadratic number of times.
+pub type Sibling<'a> = (&'a ActId, &'a Artifact);
+
+pub fn aggregate_vote(siblings: &[Sibling]) -> Result<Artifact, ProduceError> {
     if siblings.is_empty() {
         return Err(ProduceError::Other("empty vote".into()));
     }
     let mut distribution = BTreeMap::new();
     let mut groups: BTreeMap<String, (usize, &Artifact)> = BTreeMap::new();
-    for (id, a) in siblings {
+    for &(id, a) in siblings {
         let class = match a {
             Artifact::Decision(d) => d.choice.clone(),
             _ => canonical_hash(a),
@@ -166,7 +177,7 @@ pub fn aggregate_vote(siblings: &[(ActId, Artifact)]) -> Result<Artifact, Produc
     Ok(Artifact::Aggregate(Aggregate {
         strategy: Strategy::Vote,
         result: Box::new(result),
-        siblings: siblings.iter().map(|x| x.0.clone()).collect(),
+        siblings: siblings.iter().map(|(id, _)| (*id).clone()).collect(),
         distribution,
     }))
 }

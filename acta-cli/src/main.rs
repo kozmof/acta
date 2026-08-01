@@ -109,11 +109,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let budget = Budget::bounded(1_000, 0, Duration::from_secs(300))?;
             let cache = InMemoryProposeCache::default();
             let backend = Arc::new(producer()?);
-            let result = Scheduler::new(&mut store, &mut session, backend, &cache)
+            // Acta are already durable in the trace, so the session index is
+            // persisted whether or not the run succeeded: dropping it on error
+            // would leave committed acta that no branch can address.
+            let outcome = Scheduler::new(&mut store, &mut session, backend, &cache)
                 .run_visibility_ablation(&tip, &target, branch, &budget, 1)
-                .await?;
+                .await;
             save_session(session_path, &session)?;
-            println!("{}", serde_json::to_string_pretty(&result.reproposed)?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&outcome?.reproposed)?
+            );
         }
         "diff" => {
             let before = acta_store::replay_checked(&session, &store, &id(args.get(4)))?;
@@ -135,9 +141,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map(|sibling_id| {
                     let artifact = store
                         .get(sibling_id)
-                        .and_then(|item| item.artifact.clone())
+                        .and_then(|item| item.artifact.as_ref())
                         .ok_or("missing sibling artifact")?;
-                    Ok::<_, Box<dyn std::error::Error>>((sibling_id.clone(), artifact))
+                    Ok::<_, Box<dyn std::error::Error>>((sibling_id, artifact))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             println!(
@@ -162,10 +168,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let branch = args.get(5).map(String::as_str).unwrap_or("main");
             let cache = InMemoryProposeCache::default();
             let backend = Arc::new(producer()?);
-            let report = Scheduler::new(&mut store, &mut session, backend, &cache)
+            let outcome = Scheduler::new(&mut store, &mut session, backend, &cache)
                 .run(branch, &pipeline)
-                .await?;
+                .await;
             save_session(session_path, &session)?;
+            let report = outcome?;
             println!(
                 "branch={} tip={} successful={} failed={} cost_micros={}",
                 report.branch,

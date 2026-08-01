@@ -10,7 +10,7 @@ impl ValidationView for View {
     fn block_of(&self, id: &ActId) -> Option<BlockType> {
         self.blocks.get(id).copied()
     }
-    fn parent_of(&self, _: &ActId) -> Option<ActId> {
+    fn parent_of(&self, _: &ActId) -> Option<&ActId> {
         None
     }
 }
@@ -64,7 +64,8 @@ fn deterministic_union_rejects_non_commuting_artifacts() {
         resolves: vec![],
         route: Route::Continue,
     });
-    assert!(aggregate_union(&[(ActId("d".into()), decision)]).is_err());
+    let id = ActId("d".into());
+    assert!(aggregate_union(&[(&id, &decision)]).is_err());
 }
 
 #[test]
@@ -80,11 +81,9 @@ fn deterministic_union_combines_all_evidence_content() {
             outcome: Outcome::Pass,
         })
     };
-    let aggregate = aggregate_union(&[
-        (ActId("a".into()), evidence("one", "source-a")),
-        (ActId("b".into()), evidence("two", "source-b")),
-    ])
-    .unwrap();
+    let (first, second) = (ActId("a".into()), ActId("b".into()));
+    let (one, two) = (evidence("one", "source-a"), evidence("two", "source-b"));
+    let aggregate = aggregate_union(&[(&first, &one), (&second, &two)]).unwrap();
     let Artifact::Aggregate(value) = aggregate else {
         panic!("aggregate")
     };
@@ -129,12 +128,8 @@ fn deterministic_union_is_order_insensitive() {
     let right = Artifact::Thought(Thought {
         text: "beta".into(),
     });
-    let forward = aggregate_union(&[
-        (left_id.clone(), left.clone()),
-        (right_id.clone(), right.clone()),
-    ])
-    .unwrap();
-    let reverse = aggregate_union(&[(right_id, right), (left_id, left)]).unwrap();
+    let forward = aggregate_union(&[(&left_id, &left), (&right_id, &right)]).unwrap();
+    let reverse = aggregate_union(&[(&right_id, &right), (&left_id, &left)]).unwrap();
     let (Artifact::Aggregate(forward), Artifact::Aggregate(reverse)) = (forward, reverse) else {
         panic!("aggregate")
     };
@@ -152,11 +147,9 @@ fn vote_and_pivotality_share_tie_breaking() {
             route: Route::Continue,
         })
     };
-    let aggregate = aggregate_vote(&[
-        (ActId("a".into()), decision("a")),
-        (ActId("b".into()), decision("b")),
-    ])
-    .unwrap();
+    let (first, second) = (ActId("a".into()), ActId("b".into()));
+    let (left, right) = (decision("a"), decision("b"));
+    let aggregate = aggregate_vote(&[(&first, &left), (&second, &right)]).unwrap();
     let Artifact::Aggregate(value) = aggregate else {
         panic!("aggregate")
     };
@@ -225,20 +218,19 @@ fn pivotality_covers_rank_union_and_synthesis() {
         ActId("b".into()),
         Artifact::Thought(Thought { text: "two".into() }),
     );
-    let Artifact::Aggregate(rank) = aggregate_rank(vec![
-        (a.0.clone(), a.1.clone(), 2),
-        (b.0.clone(), b.1.clone(), 1),
-    ])
-    .unwrap() else {
+    let family = [(&a.0, &a.1), (&b.0, &b.1)];
+    let Artifact::Aggregate(rank) =
+        aggregate_rank(&[(&a.0, &a.1, 2), (&b.0, &b.1, 1)]).unwrap()
+    else {
         panic!()
     };
-    let ranked = analyze_pivotality(&rank, &[a.clone(), b.clone()]).unwrap();
+    let ranked = analyze_pivotality(&rank, &family).unwrap();
     assert_eq!(ranked.pivotal[&a.0], Some(true));
     assert_eq!(ranked.pivotal[&b.0], Some(false));
-    let Artifact::Aggregate(union) = aggregate_union(&[a.clone(), b.clone()]).unwrap() else {
+    let Artifact::Aggregate(union) = aggregate_union(&family).unwrap() else {
         panic!()
     };
-    let united = analyze_pivotality(&union, &[a.clone(), b.clone()]).unwrap();
+    let united = analyze_pivotality(&union, &family).unwrap();
     assert!(united.pivotal.values().all(|value| *value == Some(true)));
     let synth = Aggregate {
         strategy: Strategy::Synthesize,
@@ -246,7 +238,7 @@ fn pivotality_covers_rank_union_and_synthesis() {
         siblings: vec![a.0.clone(), b.0.clone()],
         distribution: BTreeMap::from([(a.0.clone(), "x".into()), (b.0.clone(), "y".into())]),
     };
-    let synthesized = analyze_pivotality(&synth, &[a, b]).unwrap();
+    let synthesized = analyze_pivotality(&synth, &family).unwrap();
     assert!(synthesized.requires_reexecution);
     assert!(synthesized.pivotal.values().all(Option::is_none));
 }
@@ -284,12 +276,16 @@ fn evidence_union_pools_differing_outcomes_conservatively() {
             }),
         )
     };
-    let Artifact::Aggregate(value) = aggregate_union(&[
+    let drawn = [
         evidence("pass", Outcome::Pass),
         evidence("inconclusive", Outcome::Inconclusive),
         evidence("fail", Outcome::Fail),
-    ])
-    .unwrap() else {
+    ];
+    let family = drawn
+        .iter()
+        .map(|(id, artifact)| (id, artifact))
+        .collect::<Vec<_>>();
+    let Artifact::Aggregate(value) = aggregate_union(&family).unwrap() else {
         panic!("aggregate")
     };
     let Artifact::Evidence(result) = *value.result else {

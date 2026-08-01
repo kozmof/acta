@@ -1,4 +1,4 @@
-use acta_core::{diff_projection, parent_path, project, ActId, Projection};
+use acta_core::{apply_actum, diff_projection, parent_path, project, ActId, Projection};
 use acta_store::{JsonlStore, Session};
 use std::{env, fs};
 
@@ -24,7 +24,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("position: {tip}  acta: {}", path.len());
     let mut before = session.root().clone();
     for actum in path {
-        let after = project(&store, session.root(), &actum.id)?;
+        // Fold forward one actum at a time. Only a replacement re-normalizes
+        // the prefix, and `apply_actum` refuses exactly that case, so the
+        // full refold is reserved for it instead of run once per position.
+        let after = match apply_actum(&before, actum) {
+            Ok(next) => next,
+            Err(_) => project(&store, session.root(), &actum.id)?,
+        };
         let status = if actum.artifact.is_some() {
             "ok"
         } else {

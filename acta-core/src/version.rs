@@ -8,7 +8,16 @@ pub fn canonical_json<T: Serialize>(value: &T) -> String {
     fn sorted(v: Value) -> Value {
         match v {
             Value::Object(map) => {
-                Value::Object(map.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+                // Sort explicitly rather than relying on `serde_json::Map`
+                // being a `BTreeMap`: any crate in the graph can turn on
+                // `serde_json/preserve_order`, and feature unification would
+                // then silently change every content address in the system.
+                let mut entries = map
+                    .into_iter()
+                    .map(|(key, value)| (key, sorted(value)))
+                    .collect::<Vec<_>>();
+                entries.sort_by(|left, right| left.0.cmp(&right.0));
+                Value::Object(entries.into_iter().collect())
             }
             Value::Array(xs) => Value::Array(xs.into_iter().map(sorted).collect()),
             Value::Number(number) if number.is_f64() => {

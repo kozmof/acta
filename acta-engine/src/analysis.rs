@@ -1,37 +1,50 @@
 use acta_boundary::{render_trace_versioned, RenderTraceError};
-use acta_core::{project, ActId, FoldError, Projection, TraceView};
-use std::collections::BTreeSet;
+use acta_core::{ActId, FoldError, Projection, TraceView};
+use std::collections::{BTreeMap, BTreeSet};
 
+/// Every actum that could have seen `target`, structurally or through its
+/// rendered context.
+///
+/// The fixpoint re-examines each candidate until the cone stops growing, so
+/// the exhibited ids of each actum are reconstructed once and reused across
+/// iterations instead of re-folding and re-rendering the whole trace every
+/// round.
 pub fn visibility_cone<V: TraceView>(
     view: &V,
     root: &Projection,
     all: &[ActId],
     target: &ActId,
 ) -> Result<BTreeSet<ActId>, VisibilityError> {
+    let mut exhibited = BTreeMap::<&ActId, BTreeSet<ActId>>::new();
+    for id in all {
+        let Some(actum) = view.get(id) else { continue };
+        let projection = view.project_to(root, &actum.parent)?;
+        let context = render_trace_versioned(
+            view,
+            &projection,
+            &actum.parent,
+            actum.block_type(),
+            &actum.metadata.stages.render,
+            actum.metadata.token_budget.unwrap_or(0),
+        )?;
+        exhibited.insert(
+            id,
+            context.material.into_iter().map(|item| item.id).collect(),
+        );
+    }
     let mut cone = BTreeSet::from([target.clone()]);
     loop {
         let before = cone.len();
         for id in all {
             let Some(actum) = view.get(id) else { continue };
-            if actum
+            let saw_it = actum
                 .references
                 .iter()
                 .any(|reference| cone.contains(reference))
-            {
-                cone.insert(id.clone());
-                continue;
-            }
-            let Some(block) = actum.block() else { continue };
-            let projection = project(view, root, &actum.parent)?;
-            let context = render_trace_versioned(
-                view,
-                &projection,
-                &actum.parent,
-                block,
-                &actum.metadata.stages.render,
-                actum.metadata.token_budget.unwrap_or(0),
-            )?;
-            if context.material.iter().any(|item| cone.contains(&item.id)) {
+                || exhibited
+                    .get(id)
+                    .is_some_and(|material| material.iter().any(|item| cone.contains(item)));
+            if saw_it {
                 cone.insert(id.clone());
             }
         }

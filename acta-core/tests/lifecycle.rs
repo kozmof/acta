@@ -91,7 +91,7 @@ fn test_lifecycle_all_outcomes() {
                 source: vec![EvidenceSource::Dataset {
                     name: "fixture".into(),
                 }],
-                outcome: outcome.clone(),
+                outcome,
             }),
         );
         match outcome {
@@ -121,7 +121,7 @@ fn terminal_test_outcome_clears_prior_inconclusive_marker() {
         );
         for (evidence_id, outcome) in [
             (id("inconclusive"), Outcome::Inconclusive),
-            (id("terminal"), terminal.clone()),
+            (id("terminal"), terminal),
         ] {
             projection = apply(
                 &projection,

@@ -1,6 +1,8 @@
 use crate::{CompletionBackend, ProduceError, StringProposal};
 use async_trait::async_trait;
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// Per-million-token prices in micro-currency units. Zero is valid for a free endpoint.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -23,12 +25,39 @@ impl TokenPricing {
 /// Minimal OpenAI-compatible Chat Completions backend. It intentionally uses
 /// the system `curl` client so applications can opt into a real provider
 /// without pulling HTTP/TLS implementations into Acta's boundary crate.
+///
+/// Nothing sensitive reaches `argv`: the credential, the endpoint, and the
+/// request body are handed to `curl` as a config file on stdin, so they are
+/// not visible in `/proc/*/cmdline` to other users on the host and are not
+/// bounded by `ARG_MAX`.
 pub struct OpenAiCompatibleBackend {
     pub endpoint: String,
     pub api_key: String,
     pub model: String,
     pub sampling: serde_json::Value,
     pub pricing: TokenPricing,
+    /// Hard bound on one request, so a hung provider cannot outlive the
+    /// scheduler's wall-clock budget.
+    pub timeout: Duration,
+}
+
+/// Quote a value for curl's config-file grammar, which understands `\\` and
+/// `\"` inside a double-quoted argument.
+fn quoted(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for character in value.chars() {
+        match character {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            '\t' => quoted.push_str("\\t"),
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 impl OpenAiCompatibleBackend {
@@ -43,12 +72,36 @@ impl OpenAiCompatibleBackend {
             model: model.into(),
             sampling: serde_json::json!({"temperature": 0.2}),
             pricing: TokenPricing::default(),
+            timeout: Duration::from_secs(600),
         }
     }
 
     pub fn with_token_pricing(mut self, pricing: TokenPricing) -> Self {
         self.pricing = pricing;
         self
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    fn curl_config(&self, body: &str) -> String {
+        [
+            format!("url = {}", quoted(&self.endpoint)),
+            "request = \"POST\"".to_owned(),
+            "header = \"Content-Type: application/json\"".to_owned(),
+            format!(
+                "header = {}",
+                quoted(&format!("Authorization: Bearer {}", self.api_key))
+            ),
+            format!("data-binary = {}", quoted(body)),
+            format!("max-time = {}", self.timeout.as_secs().max(1)),
+            "fail-with-body".to_owned(),
+            "silent".to_owned(),
+            "show-error".to_owned(),
+        ]
+        .join("\n")
     }
 }
 
@@ -77,25 +130,22 @@ impl CompletionBackend for OpenAiCompatibleBackend {
         if let Some(index) = sample_index {
             body["seed"] = serde_json::json!(index);
         }
-        let endpoint = self.endpoint.clone();
-        let api_key = self.api_key.clone();
+        let config = self.curl_config(&body.to_string());
         let output = tokio::task::spawn_blocking(move || {
-            Command::new("curl")
-                .args([
-                    "--fail-with-body",
-                    "--silent",
-                    "--show-error",
-                    "--request",
-                    "POST",
-                    "--header",
-                    "Content-Type: application/json",
-                    "--header",
-                    &format!("Authorization: Bearer {}", api_key),
-                    "--data-binary",
-                    &body.to_string(),
-                    &endpoint,
-                ])
-                .output()
+            // `--config -` keeps the credential and the prompt off the command
+            // line; everything travels over the child's stdin.
+            let mut child = Command::new("curl")
+                .args(["--config", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            child
+                .stdin
+                .take()
+                .expect("stdin was requested as a pipe")
+                .write_all(config.as_bytes())?;
+            child.wait_with_output()
         })
         .await
         .map_err(|error| ProduceError::Other(format!("curl task failed: {error}")))?
@@ -133,5 +183,41 @@ impl CompletionBackend for OpenAiCompatibleBackend {
             cost_micros,
             tool_calls: vec![],
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_keeps_the_credential_and_body_off_the_command_line() {
+        let backend = OpenAiCompatibleBackend::new("https://host/v1", "sk-secret", "model");
+        let config = backend.curl_config(r#"{"messages":[{"content":"hi"}]}"#);
+        // One directive per line, values double-quoted, JSON quotes escaped.
+        assert!(config.contains(r#"url = "https://host/v1""#));
+        assert!(config.contains(r#"header = "Authorization: Bearer sk-secret""#));
+        assert!(config.contains(r#"data-binary = "{\"messages\":[{\"content\":\"hi\"}]}""#));
+        assert!(config.contains("max-time = 600"));
+        assert!(config.lines().all(|line| !line.starts_with('-')));
+    }
+
+    #[test]
+    fn quoting_escapes_what_curls_parser_treats_specially() {
+        assert_eq!(quoted(r#"a"b\c"#), r#""a\"b\\c""#);
+        assert_eq!(quoted("line\nbreak"), r#""line\nbreak""#);
+    }
+
+    #[test]
+    fn priced_backends_require_usage_counts() {
+        let free = TokenPricing::default();
+        assert_eq!(free.cost_micros(1_000, 1_000), 0);
+        let priced = TokenPricing {
+            input_micros_per_million: 3_000,
+            output_micros_per_million: 15_000,
+        };
+        // Partial millions round up, so a call is never billed as free.
+        assert_eq!(priced.cost_micros(1, 0), 1);
+        assert_eq!(priced.cost_micros(1_000_000, 1_000_000), 18_000);
     }
 }

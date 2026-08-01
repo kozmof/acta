@@ -17,10 +17,13 @@ impl Reject {
         }
     }
 }
+/// Read-only access to the graph shape a validator needs. The reference
+/// returns lend from the view rather than cloning: ancestor walks are the
+/// hottest loop in validation and every hop used to allocate.
 pub trait ValidationView {
     fn block_of(&self, id: &ActId) -> Option<BlockType>;
-    fn parent_of(&self, id: &ActId) -> Option<ActId>;
-    fn composed_step_of(&self, _id: &ActId) -> Option<ComposedStep> {
+    fn parent_of(&self, id: &ActId) -> Option<&ActId>;
+    fn composed_step_of(&self, _id: &ActId) -> Option<&ComposedStep> {
         None
     }
 }
@@ -54,9 +57,9 @@ fn composed_child_of<V: ValidationView>(view: &V, terminal: &ActId, base: &ActId
     {
         return false;
     }
-    let mut cursor = terminal.clone();
+    let mut cursor = terminal;
     for expected in (0..terminal_step.length).rev() {
-        let Some(step) = view.composed_step_of(&cursor) else {
+        let Some(step) = view.composed_step_of(cursor) else {
             return false;
         };
         if step.base != terminal_step.base
@@ -66,12 +69,12 @@ fn composed_child_of<V: ValidationView>(view: &V, terminal: &ActId, base: &ActId
         {
             return false;
         }
-        let Some(parent) = view.parent_of(&cursor) else {
+        let Some(parent) = view.parent_of(cursor) else {
             return false;
         };
         cursor = parent;
     }
-    cursor == *base
+    cursor == base
 }
 
 fn integrity<V: ValidationView>(
@@ -96,6 +99,32 @@ fn integrity<V: ValidationView>(
     }
     Ok(())
 }
+
+/// Enforce the block's target contract: every structural reference must have
+/// an allowed block type and, where the contract demands it, still be live.
+/// Both facts come from `BlockType::target_contract`, the single place they
+/// are stated.
+fn targets<V: ValidationView>(
+    artifact: &Artifact,
+    p: &Projection,
+    view: &V,
+) -> Result<(), Reject> {
+    let block = artifact.block();
+    let contract = block.target_contract();
+    for (field, id) in artifact.targets() {
+        integrity(view, id, contract.types, field)?;
+        if let Some(liveness) = contract.live {
+            if !legal_target(p, block, id) {
+                return Err(Reject::new(
+                    liveness.rule,
+                    field,
+                    format!("{id} is not {}", liveness.state),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 pub fn validate<V: ValidationView>(
     artifact: &Artifact,
     expected: BlockType,
@@ -112,6 +141,7 @@ pub fn validate<V: ValidationView>(
         ));
     }
     allowed_refs(artifact, ctx)?;
+    targets(artifact, p, view)?;
     match artifact {
         Artifact::Thought(x) => present("text", &x.text)?,
         Artifact::Hypothesis(x) => {
@@ -127,52 +157,17 @@ pub fn validate<V: ValidationView>(
             present("scope", &x.scope)?;
         }
         Artifact::Critique(x) => {
-            integrity(
-                view,
-                &x.target,
-                &[
-                    BlockType::Claim,
-                    BlockType::Assumption,
-                    BlockType::Hypothesis,
-                ],
-                "target",
-            )?;
-            if !p.contains_active(&x.target) {
-                return Err(Reject::new("ref.active", "target", "target is not active"));
-            }
             present("objection", &x.objection)?;
         }
         Artifact::CounterExample(x) => {
-            integrity(
-                view,
-                &x.target,
-                &[BlockType::Claim, BlockType::Hypothesis],
-                "target",
-            )?;
-            if !p.contains_active(&x.target) {
-                return Err(Reject::new("ref.active", "target", "target is not active"));
-            }
             present("case.instance", &x.case.instance)?;
             present("case.contradiction", &x.case.contradiction)?;
         }
         Artifact::Test(x) => {
-            integrity(
-                view,
-                &x.target,
-                &[BlockType::Claim, BlockType::Hypothesis],
-                "target",
-            )?;
-            if !p.contains_active(&x.target) {
-                return Err(Reject::new("ref.active", "target", "target is not active"));
-            }
             present("procedure", &x.procedure)?;
             present("pass_condition", &x.pass_condition)?;
         }
         Artifact::Evidence(x) => {
-            integrity(view, &x.test, &[BlockType::Test], "test")?;
-            if !p.pending_tests.contains_key(&x.test) {
-                return Err(Reject::new("ref.pending", "test", "test is not pending"));
-            }
             present("observation", &x.observation)?;
             if x.source.is_empty() {
                 return Err(Reject::new(
@@ -202,37 +197,22 @@ pub fn validate<V: ValidationView>(
             present("question", &x.question)?;
             present("choice", &x.choice)?;
             present("rationale", &x.rationale)?;
-            for id in &x.resolves {
-                integrity(
-                    view,
-                    id,
-                    &[BlockType::Claim, BlockType::Hypothesis],
-                    "resolves",
-                )?;
-                if !p.contains_active(id) {
-                    return Err(Reject::new(
-                        "ref.active",
-                        "resolves",
-                        format!("{id} is not active"),
-                    ));
-                }
-            }
             if let Route::GoTo(id) = &x.route {
-                let mut cursor = parent.clone();
-                let mut found = false;
-                loop {
-                    if &cursor == id {
-                        found = true;
-                        break;
+                // Walk by reference: `cursor` reborrows from `view` each hop.
+                let root = ActId::root();
+                let mut cursor = parent;
+                let found = loop {
+                    if cursor == id {
+                        break true;
                     }
-                    if cursor == ActId::root() {
-                        break;
+                    if cursor == &root {
+                        break false;
                     }
-                    let Some(next) = view.parent_of(&cursor) else {
-                        break;
+                    let Some(next) = view.parent_of(cursor) else {
+                        break false;
                     };
                     cursor = next;
-                }
+                };
                 if !found {
                     return Err(Reject::new(
                         "route.ancestor",
@@ -279,7 +259,7 @@ pub fn validate<V: ValidationView>(
             }
             for id in &x.siblings {
                 integrity(view, id, &[expected_inner], "siblings")?;
-                if view.parent_of(id).as_ref() != Some(parent)
+                if view.parent_of(id) != Some(parent)
                     && !composed_child_of(view, id, parent)
                 {
                     return Err(Reject::new(
@@ -298,12 +278,7 @@ pub fn validate<V: ValidationView>(
                 ));
             }
         }
-        Artifact::Output(x) => {
-            present("deliverable", &x.deliverable)?;
-            for id in &x.grounds {
-                integrity(view, id, &[BlockType::Decision], "grounds")?;
-            }
-        }
+        Artifact::Output(x) => present("deliverable", &x.deliverable)?,
     }
     Ok(())
 }

@@ -1,7 +1,7 @@
 use crate::ActaStore;
 use acta_core::{
-    apply_actum, input_hash, parent_path, validate, ActId, Actum, BlockType, FoldError,
-    InputIdentity, InputKind, Metadata, ProducerKind, Projection, Reject,
+    apply_actum, identified, legal_target, parent_path, validate, ActId, Actum, BlockType,
+    FoldError, InputKind, Metadata, ProducerKind, Projection, Reject,
 };
 use std::collections::BTreeMap;
 
@@ -77,14 +77,18 @@ pub fn rebase<S: ActaStore>(
                 source: source_error,
             },
         )?;
-        let variation = ("rebase", &source.id);
-        let metadata = Metadata {
-            producer: ProducerKind::Engine,
-            model: Some("acta-store::rebase".into()),
-            input_identity: Some(InputIdentity::new(InputKind::Rebase, &context, &variation)),
-            ..Metadata::default()
-        };
-        let input_hash = input_hash(artifact.block(), &onto, &metadata).expect("input identity");
+        let (metadata, input_hash) = identified(
+            Metadata {
+                producer: ProducerKind::Engine,
+                model: Some("acta-store::rebase".into()),
+                ..Metadata::default()
+            },
+            InputKind::Rebase,
+            artifact.block(),
+            &onto,
+            &context,
+            &("rebase", &source.id),
+        );
         let actum = Actum::success(
             parent.clone(),
             input_hash,
@@ -108,13 +112,9 @@ pub fn rebase<S: ActaStore>(
 pub fn merge_conflicts(base: &Projection, left: &[Actum], right: &[Actum]) -> Vec<MergeConflict> {
     let mut conflicts = Vec::new();
     for left_actum in left {
-        let Some(left_block) = left_actum.block() else {
-            continue;
-        };
+        let left_block = left_actum.block_type();
         for right_actum in right {
-            let Some(right_block) = right_actum.block() else {
-                continue;
-            };
+            let right_block = right_actum.block_type();
             if left_actum.supersedes.is_some() || right_actum.supersedes.is_some() {
                 conflicts.push(MergeConflict {
                     left: left_actum.id.clone(),
@@ -155,28 +155,22 @@ pub fn merge_conflicts(base: &Projection, left: &[Actum], right: &[Actum]) -> Ve
     conflicts
 }
 
-/// Projection-level preconditions used by conflict analysis.
+/// Projection-level preconditions used by conflict analysis. The rule is read
+/// from the block's target contract rather than restated here, so it cannot
+/// drift from what `validate` enforces.
 fn applicable(projection: &Projection, actum: &Actum) -> bool {
     let Some(artifact) = &actum.artifact else {
         return true;
     };
-    match artifact.delegated() {
-        acta_core::Artifact::Critique(value) => projection.contains_active(&value.target),
-        acta_core::Artifact::CounterExample(value) => {
-            projection.active.claims.contains_key(&value.target)
-                || projection.active.hypotheses.contains_key(&value.target)
-        }
-        acta_core::Artifact::Test(value) => {
-            projection.active.claims.contains_key(&value.target)
-                || projection.active.hypotheses.contains_key(&value.target)
-        }
-        acta_core::Artifact::Evidence(value) => projection.pending_tests.contains_key(&value.test),
-        acta_core::Artifact::Decision(value) => value
-            .resolves
-            .iter()
-            .all(|id| projection.contains_active(id)),
-        _ => true,
+    let delegated = artifact.delegated();
+    let block = delegated.block();
+    if !block.target_contract().must_be_live() {
+        return true;
     }
+    delegated
+        .targets()
+        .into_iter()
+        .all(|(_, id)| legal_target(projection, block, id))
 }
 
 /// Validate and commit a commuting suffix on top of another branch tip.
@@ -232,15 +226,18 @@ pub fn merge_commuting_suffix<S: ActaStore>(
             actum: source_id.clone(),
             source,
         })?;
-        let variation = ("commuting-merge", &source_id);
-        let metadata = Metadata {
-            producer: ProducerKind::Engine,
-            model: Some("acta-store::merge_commuting_suffix".into()),
-            input_identity: Some(InputIdentity::new(InputKind::Merge, &context, &variation)),
-            ..Metadata::default()
-        };
-        let input_hash =
-            input_hash(artifact.block(), &projection, &metadata).expect("input identity");
+        let (metadata, input_hash) = identified(
+            Metadata {
+                producer: ProducerKind::Engine,
+                model: Some("acta-store::merge_commuting_suffix".into()),
+                ..Metadata::default()
+            },
+            InputKind::Merge,
+            artifact.block(),
+            &projection,
+            &context,
+            &("commuting-merge", &source_id),
+        );
         let actum = Actum::success(parent, input_hash, artifact, None, metadata, 0);
         store.append(actum.clone())?;
         projection = apply_actum(&projection, &actum)?;

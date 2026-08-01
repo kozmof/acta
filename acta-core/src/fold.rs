@@ -3,6 +3,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub trait TraceView {
     fn get(&self, id: &ActId) -> Option<&Actum>;
+
+    /// Fold the effective parent path of `tip` onto `root`. The default is a
+    /// full fold; a store that owns its acta overrides this to memoize, which
+    /// is what keeps repeated folds off the quadratic path. Prefer this over
+    /// calling [`project`] directly.
+    fn project_to(&self, root: &Projection, tip: &ActId) -> Result<Projection, FoldError>
+    where
+        Self: Sized,
+    {
+        project(self, root, tip)
+    }
 }
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum FoldError {
@@ -111,15 +122,9 @@ pub fn vote_winner(distribution: &BTreeMap<ActId, String>) -> Option<&str> {
         .max_by(|left, right| left.1.cmp(&right.1).then_with(|| right.0.cmp(left.0)))
         .map(|(outcome, _)| outcome)
 }
+/// Which siblings changed the outcome of a `Vote`. Delegates to
+/// [`crate::analyze_vote`] so there is one leave-one-out implementation; a
+/// non-`Vote` aggregate reports nothing pivotal.
 pub fn vote_pivotality(a: &Aggregate) -> BTreeMap<ActId, bool> {
-    let winner = vote_winner(&a.distribution);
-    a.distribution
-        .keys()
-        .map(|id| {
-            let mut reduced = a.distribution.clone();
-            reduced.remove(id);
-            let next = vote_winner(&reduced);
-            (id.clone(), next != winner)
-        })
-        .collect()
+    crate::analyze_vote(a).pivotal
 }

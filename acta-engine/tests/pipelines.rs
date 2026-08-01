@@ -78,7 +78,7 @@ impl ContextProducer {
                     {
                         Outcome::Pass
                     }
-                    _ => self.evidence_outcome.clone(),
+                    _ => self.evidence_outcome,
                 },
             }),
             BlockType::Decision => {
@@ -247,7 +247,7 @@ async fn inconclusive_evidence_repeats_the_evidence_position() {
     let outcomes = store
         .acta()
         .filter_map(|actum| match actum.artifact.as_ref() {
-            Some(Artifact::Evidence(value)) => Some(value.outcome.clone()),
+            Some(Artifact::Evidence(value)) => Some(value.outcome),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -306,7 +306,7 @@ async fn rank_and_synthesize_fan_out_are_executable() {
         let nodes = vec![PipelineNode::FanOut {
             block: BlockType::Thought,
             samples: 3,
-            strategy: strategy.clone(),
+            strategy,
         }];
         let (report, session, store) = run(nodes, Outcome::Pass).await;
         assert_eq!(report.successful_acta, 4);
@@ -1362,7 +1362,7 @@ async fn graph_repeats_inconclusive_evidence() {
     let outcomes = store
         .acta()
         .filter_map(|actum| match actum.artifact.as_ref() {
-            Some(Artifact::Evidence(value)) => Some(value.outcome.clone()),
+            Some(Artifact::Evidence(value)) => Some(value.outcome),
             _ => None,
         })
         .collect::<Vec<_>>();

@@ -47,7 +47,7 @@ async fn rejection_is_recorded_then_bounded_retry_succeeds() {
         .find(|actum| matches!(actum.execution, Execution::Success))
         .unwrap();
     assert_eq!(failed.metadata.retry_count, 0);
-    assert_eq!(failed.block(), Some(BlockType::Thought));
+    assert_eq!(failed.block_type(), BlockType::Thought);
     assert_eq!(succeeded.metadata.retry_count, 1);
     assert!(store.acta().all(|actum| actum.timestamp_ms > 0));
     assert_eq!(
@@ -266,7 +266,7 @@ async fn graph_records_every_prefetched_result_before_returning_an_error() {
         .acta()
         .find(|actum| matches!(actum.execution, Execution::Success))
         .unwrap();
-    assert_eq!(success.block(), Some(BlockType::Assumption));
+    assert_eq!(success.block_type(), BlockType::Assumption);
     assert_eq!(success.metadata.cost_micros, 17);
     assert!(success.metadata.tool_calls.is_empty());
     assert_eq!(session.branches["main-b-success"], success.id);
@@ -340,7 +340,7 @@ async fn failed_fan_out_does_not_advance_branch_to_retry_sibling() {
     assert!(matches!(result, Err(EngineError::Reject(_))));
     let tip = session.branches.get("main").unwrap();
     assert_eq!(
-        store.get(tip).and_then(Actum::block),
+        store.get(tip).map(Actum::block_type),
         Some(BlockType::Claim)
     );
 }

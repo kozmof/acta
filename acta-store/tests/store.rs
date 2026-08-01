@@ -89,6 +89,62 @@ fn branches_refold_without_leaking() {
 }
 
 #[test]
+fn every_head_replays_against_its_session() {
+    let mut store = MemoryStore::new();
+    let mut session = Session::new("goal");
+    store
+        .bind_root_projection(session.root().clone())
+        .unwrap();
+    let mut base = Actum::success(
+        ActId::root(),
+        "base".into(),
+        Artifact::Claim(Claim {
+            statement: "base".into(),
+            refuted_by: "counter".into(),
+        }),
+        None,
+        Metadata::default(),
+        0,
+    );
+    prepare_fixture(&store, &mut base);
+    append_to_branch(&mut session, &mut store, "main", base.clone()).unwrap();
+    let mut left = Actum::success(
+        base.id.clone(),
+        "left".into(),
+        Artifact::Assumption(Assumption {
+            premise: "left".into(),
+            scope: "branch".into(),
+        }),
+        None,
+        Metadata::default(),
+        1,
+    );
+    let mut right = Actum::success(
+        base.id.clone(),
+        "right".into(),
+        Artifact::Hypothesis(Hypothesis {
+            explanation: "right".into(),
+            predicts: "signal".into(),
+        }),
+        None,
+        Metadata::default(),
+        2,
+    );
+    prepare_fixture(&store, &mut left);
+    append_to_branch(&mut session, &mut store, "main", left.clone()).unwrap();
+    session.branch("side", base.id).unwrap();
+    prepare_fixture(&store, &mut right);
+    append_to_branch(&mut session, &mut store, "side", right.clone()).unwrap();
+
+    let heads = verify_all_heads(&session, &store).unwrap();
+    assert_eq!(heads.len(), 2);
+    assert_eq!(heads[&left.id].active.assumptions.len(), 1);
+    assert!(heads[&left.id].active.hypotheses.is_empty());
+    assert_eq!(heads[&right.id].active.hypotheses.len(), 1);
+    assert!(heads[&right.id].active.assumptions.is_empty());
+}
+
+#[test]
 fn store_allows_cross_fiber_ancestor_revisions() {
     let mut store = MemoryStore::new();
     let mut old = Actum::success(

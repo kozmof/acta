@@ -11,5 +11,4 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-acta-boundary = { path = "../acta-boundary" }
 tempfile = "3"

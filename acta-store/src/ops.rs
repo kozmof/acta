@@ -1,6 +1,6 @@
 use crate::{ActaStore, Session, StoreError};
 use acta_core::{
-    apply_version, canonical_hash, project, verify_actum, ActId, FoldError, Projection, TraceView,
+    apply_version, canonical_hash, verify_actum, ActId, FoldError, Projection, TraceView,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn create<V: TraceView>(view: &V, root: &Projection, at: ActId) -> Result<Self, FoldError> {
-        let projection = project(view, root, &at)?;
+        let projection = view.project_to(root, &at)?;
         Ok(Self {
             projection_hash: canonical_hash(&projection),
             projection,
@@ -28,7 +28,7 @@ impl Snapshot {
         if self.apply_version != apply_version() {
             return Ok(false);
         }
-        let rebuilt = project(view, root, &self.at)?;
+        let rebuilt = view.project_to(root, &self.at)?;
         Ok(rebuilt == self.projection && canonical_hash(&rebuilt) == self.projection_hash)
     }
 }
@@ -152,7 +152,7 @@ pub fn replay_checked<V: TraceView>(
             "replay tip is outside the session: {tip}"
         )));
     }
-    Ok(project(view, session.root(), tip)?)
+    Ok(view.project_to(session.root(), tip)?)
 }
 
 pub fn verify_all_heads<S: ActaStore>(

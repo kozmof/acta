@@ -10,8 +10,8 @@ impl ValidationView for View {
     fn block_of(&self, id: &ActId) -> Option<BlockType> {
         self.blocks.get(id).copied()
     }
-    fn parent_of(&self, id: &ActId) -> Option<ActId> {
-        self.parents.get(id).cloned()
+    fn parent_of(&self, id: &ActId) -> Option<&ActId> {
+        self.parents.get(id)
     }
 }
 fn id(value: &str) -> ActId {

@@ -1,6 +1,6 @@
 use crate::{
-    parent_path, project, ActId, Aggregate, Artifact, Execution, FoldError, Outcome, Projection,
-    Strategy, TraceView,
+    parent_path, ActId, Aggregate, Artifact, Execution, FoldError, Outcome, Projection, Strategy,
+    TraceView,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -240,27 +240,26 @@ pub fn evaluate_actum_branch_performance<V: TraceView>(
         })
         .collect::<Result<BTreeMap<_, _>, FoldError>>()?;
     let all = paths.values().flatten().cloned().collect::<BTreeSet<_>>();
+    // Quality is a pure function of a branch, so derive it once per branch
+    // instead of once per (actum, containing branch, sibling branch) triple.
+    let quality = branches
+        .iter()
+        .map(|(name, branch)| (name.as_str(), branch_quality(branch)))
+        .collect::<BTreeMap<_, _>>();
     Ok(all
         .into_iter()
         .map(|id| {
-            let containing = paths
+            let (containing, siblings): (Vec<_>, Vec<_>) = paths
                 .iter()
-                .filter(|(_, path)| path.contains(&id))
-                .map(|(name, _)| name)
-                .collect::<Vec<_>>();
-            let siblings = paths
-                .iter()
-                .filter(|(_, path)| !path.contains(&id))
-                .map(|(name, _)| name)
-                .collect::<Vec<_>>();
+                .partition(|(_, path)| path.contains(&id));
             let mut performance = ActumBranchPerformance {
                 containing_branches: containing.len() as u64,
                 sibling_branches: siblings.len() as u64,
                 ..ActumBranchPerformance::default()
             };
-            for left in &containing {
-                for right in &siblings {
-                    match branch_quality(&branches[*left]).cmp(&branch_quality(&branches[*right])) {
+            for (left, _) in &containing {
+                for (right, _) in &siblings {
+                    match quality[left.as_str()].cmp(&quality[right.as_str()]) {
                         std::cmp::Ordering::Greater => performance.wins += 1,
                         std::cmp::Ordering::Less => performance.losses += 1,
                         std::cmp::Ordering::Equal => performance.ties += 1,
@@ -284,7 +283,7 @@ pub fn evaluate_branches<V: TraceView>(
                 .into_iter()
                 .map(|actum| actum.id.clone())
                 .collect::<Vec<_>>();
-            let projection = project(view, root, tip)?;
+            let projection = view.project_to(root, tip)?;
             Ok((
                 name.clone(),
                 BranchEvaluation {

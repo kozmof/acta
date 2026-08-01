@@ -112,7 +112,7 @@ async fn injected_thought_reaches_decision_without_a_model_call() {
     // The Thought actum is recorded as an Injected producer, not an LLM one.
     let injected = store
         .acta()
-        .find(|actum| actum.block() == Some(BlockType::Thought))
+        .find(|actum| actum.block_type() == BlockType::Thought)
         .expect("injected thought actum");
     assert_eq!(injected.metadata.producer, ProducerKind::Injected);
     assert_eq!(injected.metadata.cost_micros, 0);

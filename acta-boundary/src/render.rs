@@ -1,7 +1,7 @@
 use crate::{instruction, obligations};
 use acta_core::{
-    parent_path, ActId, Artifact, BlockType, Context, Exhibit, ExhibitRole, FoldError, Move,
-    Projection, TraceView,
+    legal_target, parent_path, ActId, Artifact, BlockType, Context, Exhibit, ExhibitRole,
+    FoldError, Move, Projection, TraceView,
 };
 use std::collections::BTreeSet;
 
@@ -21,31 +21,14 @@ pub enum RenderTraceError {
     Fold(#[from] FoldError),
 }
 
-fn legal_target(projection: &Projection, block: BlockType, id: &acta_core::ActId) -> bool {
-    match block {
-        BlockType::Critique => projection.contains_active(id),
-        BlockType::CounterExample | BlockType::Test => {
-            projection.active.claims.contains_key(id)
-                || projection.active.hypotheses.contains_key(id)
-        }
-        BlockType::Evidence => projection.pending_tests.contains_key(id),
-        BlockType::Decision => {
-            projection.active.claims.contains_key(id)
-                || projection.active.hypotheses.contains_key(id)
-        }
-        BlockType::Output => projection.active.decisions.contains_key(id),
-        _ => false,
-    }
-}
-
 fn relevant(block: BlockType, artifact: &Artifact) -> bool {
     // A Thought has no structural projection effect, so rendering is its only
     // channel to later blocks (see spec: Thought "reaches later blocks via
     // rendering"). Admit it for every block being produced so a Thought's
     // reasoning flows forward into each subsequent prompt. This mirrors the
     // pipeline type-checker, whose Decision precondition already accepts a
-    // prior Thought (`p.thought`, scheduler.rs). Thoughts are never legal
-    // targets, so they always render as Background.
+    // prior Thought. Thoughts are never legal targets, so they always render
+    // as Background.
     if matches!(artifact, Artifact::Thought(_)) {
         return true;
     }
@@ -73,7 +56,10 @@ fn relevant(block: BlockType, artifact: &Artifact) -> bool {
     }
 }
 
-fn projection_artifacts(projection: &Projection) -> Vec<(ActId, Artifact)> {
+/// Every artifact a projection still holds, lent rather than cloned. Callers
+/// only ever serialize these, so deep-copying the tree (including a boxed
+/// `Aggregate` result) was pure waste.
+fn projection_artifacts(projection: &Projection) -> impl Iterator<Item = (&ActId, &Artifact)> {
     projection
         .active
         .claims
@@ -83,8 +69,33 @@ fn projection_artifacts(projection: &Projection) -> Vec<(ActId, Artifact)> {
         .chain(projection.active.evidence.iter())
         .chain(projection.active.decisions.iter())
         .chain(projection.aggregations.iter())
-        .map(|(id, artifact)| (id.clone(), artifact.clone()))
-        .collect()
+}
+
+fn exhibit(projection: &Projection, block: BlockType, id: &ActId, artifact: &Artifact) -> Exhibit {
+    Exhibit {
+        id: id.clone(),
+        block: artifact.block(),
+        content: serde_json::to_string(artifact).expect("artifact serialization"),
+        role: if legal_target(projection, block, id) {
+            ExhibitRole::TargetCandidate
+        } else {
+            ExhibitRole::Background
+        },
+    }
+}
+
+/// The prompt frame for a block, without material. Both render policies fill
+/// the same frame; only their exhibit selection differs.
+fn frame(projection: &Projection, block: BlockType) -> Context {
+    Context {
+        goal: projection.goal().to_owned(),
+        move_: Move {
+            block,
+            instruction: instruction(block).into(),
+        },
+        material: Vec::new(),
+        obligations: obligations(block),
+    }
 }
 
 pub fn render_active(projection: &Projection, block: BlockType) -> Context {
@@ -98,29 +109,13 @@ pub fn render_active_budgeted(
 ) -> Context {
     let mut seen = BTreeSet::new();
     let material = projection_artifacts(projection)
-        .into_iter()
         .filter(|(_, artifact)| relevant(block, artifact))
-        .filter(|(id, _)| seen.insert(id.clone()))
-        .map(|(id, artifact)| Exhibit {
-            id: id.clone(),
-            block: artifact.block(),
-            content: serde_json::to_string(&artifact).expect("artifact serialization"),
-            role: if legal_target(projection, block, &id) {
-                ExhibitRole::TargetCandidate
-            } else {
-                ExhibitRole::Background
-            },
-        })
-        .collect::<Vec<_>>();
-    let material = limit_material(material, token_budget);
+        .filter(|(id, _)| seen.insert(*id))
+        .map(|(id, artifact)| exhibit(projection, block, id, artifact))
+        .collect();
     Context {
-        goal: projection.goal().to_owned(),
-        move_: Move {
-            block,
-            instruction: instruction(block).into(),
-        },
-        material,
-        obligations: obligations(block),
+        material: limit_material(material, token_budget),
+        ..frame(projection, block)
     }
 }
 
@@ -158,44 +153,42 @@ pub fn render_trace_budgeted<V: TraceView>(
     block: BlockType,
     token_budget: u64,
 ) -> Result<Context, FoldError> {
-    let mut context = render_active_budgeted(projection, block, 0);
-    context.material = parent_path(view, tip)?
+    let material = parent_path(view, tip)?
         .into_iter()
         .filter_map(|actum| {
             actum
                 .artifact
                 .as_ref()
-                .map(|artifact| (actum.id.clone(), artifact))
+                .map(|artifact| (&actum.id, artifact))
         })
         .filter(|(_, artifact)| relevant(block, artifact))
-        .map(|(id, artifact)| Exhibit {
-            role: if legal_target(projection, block, &id) {
-                ExhibitRole::TargetCandidate
-            } else {
-                ExhibitRole::Background
-            },
-            id,
+        .map(|(id, artifact)| exhibit(projection, block, id, artifact))
+        .collect();
+    Ok(Context {
+        material: limit_material(material, token_budget),
+        ..frame(projection, block)
+    })
+}
+
+/// Add the sibling exhibits that make an `Aggregate` context complete. The
+/// engine builds this when it commits a join and the store rebuilds it when it
+/// re-verifies one; keeping the construction here is what stops the two from
+/// drifting apart on a digest they must both reproduce.
+pub fn extend_with_siblings<'a>(
+    context: &mut Context,
+    siblings: impl IntoIterator<Item = (&'a ActId, &'a Artifact)>,
+) {
+    context
+        .material
+        .extend(siblings.into_iter().map(|(id, artifact)| Exhibit {
+            id: id.clone(),
             block: artifact.block(),
             content: serde_json::to_string(artifact).expect("artifact serialization"),
-        })
-        .collect();
-    context.material = limit_material(context.material, token_budget);
-    Ok(context)
+            role: ExhibitRole::TargetCandidate,
+        }));
 }
 
 /// Reconstruct a historical context using the policy recorded on an actum.
-pub fn render_active_versioned(
-    projection: &Projection,
-    block: BlockType,
-    version: &str,
-    token_budget: u64,
-) -> Result<Context, UnsupportedRenderPolicy> {
-    match version {
-        RENDER_POLICY_VERSION => Ok(render_active_budgeted(projection, block, token_budget)),
-        other => Err(UnsupportedRenderPolicy(other.to_owned())),
-    }
-}
-
 pub fn render_trace_versioned<V: TraceView>(
     view: &V,
     projection: &Projection,

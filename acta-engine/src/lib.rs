@@ -1,9 +1,15 @@
+mod ablation;
+mod aggregation;
 mod analysis;
 mod human;
+mod pipeline;
+mod proposal;
+mod run;
 mod scheduler;
 
 pub use analysis::*;
 pub use human::*;
+pub use pipeline::*;
 pub use scheduler::*;
 
 use acta_boundary::ProduceError;

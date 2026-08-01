@@ -26,7 +26,7 @@ impl fmt::Display for ActId {
     }
 }
 
-#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProducerKind {
     Llm,
@@ -47,7 +47,7 @@ pub struct StageVersions {
     pub parse: String,
     pub validate: String,
 }
-#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InputKind {
     Proposal,
@@ -132,7 +132,10 @@ impl InputIdentity {
     }
 }
 
-/// Build the memoization/input identity shared by every producer path.
+/// Recompute the memoization/input identity of an actum that already carries
+/// one. This is the verification direction — it takes untrusted metadata, so
+/// a missing identity is a real answer rather than a panic. Producers should
+/// use [`identified`], which cannot fail.
 pub fn input_hash(
     block: BlockType,
     projection: &Projection,
@@ -149,6 +152,24 @@ pub fn input_hash(
         metadata.token_budget,
         identity,
     )))
+}
+
+/// Attach an input identity and derive the input hash in one step, so the hash
+/// is total by construction. Every producer path builds metadata and then
+/// immediately needs its hash; splitting those two steps is what forced the
+/// `Option` and the `expect` that used to sit at each call site.
+pub fn identified<T: serde::Serialize>(
+    mut metadata: Metadata,
+    kind: InputKind,
+    block: BlockType,
+    projection: &Projection,
+    context: &Context,
+    variation: &T,
+) -> (Metadata, String) {
+    metadata.input_identity = Some(InputIdentity::new(kind, context, variation));
+    let hash = input_hash(block, projection, &metadata)
+        .expect("input identity was just attached to this metadata");
+    (metadata, hash)
 }
 
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
@@ -241,9 +262,9 @@ impl Actum {
             execution,
         }
     }
-    pub fn block(&self) -> Option<BlockType> {
-        Some(self.block)
-    }
+    /// The block this actum committed to. Infallible: integrity verification
+    /// guarantees it equals the successful artifact tag or the failed
+    /// execution tag.
     pub fn block_type(&self) -> BlockType {
         self.block
     }

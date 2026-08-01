@@ -1,9 +1,8 @@
-use crate::{aggregate_vote, ProduceError, Propose};
+use crate::{aggregate_vote, ProduceError, Sibling};
 use acta_core::{
     canonical_hash, validate, ActId, Aggregate, Artifact, BlockType, Context, Metadata,
     ProducerKind, Projection, Strategy, ValidationView,
 };
-use async_trait::async_trait;
 use std::collections::BTreeMap;
 
 pub fn parse(raw: &str) -> Result<serde_json::Value, ProduceError> {
@@ -34,28 +33,27 @@ pub fn human_artifact<V: ValidationView>(
     ))
 }
 
-pub fn aggregate_rank(siblings: Vec<(ActId, Artifact, i64)>) -> Result<Artifact, ProduceError> {
+pub fn aggregate_rank(siblings: &[(&ActId, &Artifact, i64)]) -> Result<Artifact, ProduceError> {
     let (_, result, _) = siblings
         .iter()
-        .max_by(|a, b| a.2.cmp(&b.2).then_with(|| b.0.cmp(&a.0)))
-        .cloned()
+        .max_by(|a, b| a.2.cmp(&b.2).then_with(|| b.0.cmp(a.0)))
         .ok_or_else(|| ProduceError::Other("cannot rank no siblings".into()))?;
     let distribution = siblings
         .iter()
-        .map(|(id, _, score)| (id.clone(), score.to_string()))
+        .map(|(id, _, score)| ((*id).clone(), score.to_string()))
         .collect();
     Ok(Artifact::Aggregate(Aggregate {
         strategy: Strategy::Rank,
-        result: Box::new(result),
-        siblings: siblings.into_iter().map(|x| x.0).collect(),
+        result: Box::new((*result).clone()),
+        siblings: siblings.iter().map(|(id, _, _)| (*id).clone()).collect(),
         distribution,
     }))
 }
 
-pub fn aggregate_union(siblings: &[(ActId, Artifact)]) -> Result<Artifact, ProduceError> {
+pub fn aggregate_union(siblings: &[Sibling]) -> Result<Artifact, ProduceError> {
     let first = siblings
         .first()
-        .map(|x| x.1.clone())
+        .map(|(_, artifact)| (*artifact).clone())
         .ok_or_else(|| ProduceError::Other("cannot union no siblings".into()))?;
     if siblings
         .iter()
@@ -79,12 +77,12 @@ pub fn aggregate_union(siblings: &[(ActId, Artifact)]) -> Result<Artifact, Produ
         .try_fold(first, |left, (_, right)| union_pair(left, right))?;
     let distribution = siblings
         .iter()
-        .map(|(id, artifact)| (id.clone(), canonical_hash(artifact)))
+        .map(|(id, artifact)| ((*id).clone(), canonical_hash(artifact)))
         .collect();
     Ok(Artifact::Aggregate(Aggregate {
         strategy: Strategy::Union,
         result: Box::new(result),
-        siblings: siblings.iter().map(|x| x.0.clone()).collect(),
+        siblings: siblings.iter().map(|(id, _)| (*id).clone()).collect(),
         distribution,
     }))
 }
@@ -147,9 +145,9 @@ pub struct PivotalityAnalysis {
 
 pub fn analyze_pivotality(
     aggregate: &Aggregate,
-    siblings: &[(ActId, Artifact)],
+    siblings: &[Sibling],
 ) -> Result<PivotalityAnalysis, ProduceError> {
-    let by_id = siblings.iter().cloned().collect::<BTreeMap<_, _>>();
+    let by_id = siblings.iter().copied().collect::<BTreeMap<_, _>>();
     if aggregate.siblings.iter().any(|id| !by_id.contains_key(id)) {
         return Err(ProduceError::Other(
             "missing sibling artifact for pivotality".into(),
@@ -168,11 +166,13 @@ pub fn analyze_pivotality(
     }
     let mut pivotal = BTreeMap::new();
     for removed in &aggregate.siblings {
+        // Leave-one-out over borrowed candidates: the recomputation needs to
+        // read every remaining artifact, never to own one.
         let remaining = aggregate
             .siblings
             .iter()
             .filter(|id| *id != removed)
-            .map(|id| (id.clone(), by_id[id].clone()))
+            .map(|id| (id, by_id[id]))
             .collect::<Vec<_>>();
         if remaining.is_empty() {
             pivotal.insert(removed.clone(), Some(true));
@@ -181,21 +181,22 @@ pub fn analyze_pivotality(
         let recomputed = match aggregate.strategy {
             Strategy::Vote => aggregate_vote(&remaining)?,
             Strategy::Union => aggregate_union(&remaining)?,
-            Strategy::Rank => aggregate_rank(
-                remaining
+            Strategy::Rank => {
+                let scored = remaining
                     .into_iter()
                     .map(|(id, artifact)| {
                         let score = aggregate
                             .distribution
-                            .get(&id)
+                            .get(id)
                             .and_then(|value| value.parse::<i64>().ok())
                             .ok_or_else(|| {
                                 ProduceError::Other("invalid rank distribution".into())
                             })?;
                         Ok((id, artifact, score))
                     })
-                    .collect::<Result<Vec<_>, ProduceError>>()?,
-            )?,
+                    .collect::<Result<Vec<_>, ProduceError>>()?;
+                aggregate_rank(&scored)?
+            }
             Strategy::Synthesize => unreachable!(),
         };
         pivotal.insert(
@@ -209,30 +210,3 @@ pub fn analyze_pivotality(
     })
 }
 
-pub struct DeterministicProducer {
-    responses: BTreeMap<BlockType, Artifact>,
-}
-
-impl DeterministicProducer {
-    pub fn new(responses: BTreeMap<BlockType, Artifact>) -> Self {
-        Self { responses }
-    }
-}
-
-#[async_trait]
-impl Propose for DeterministicProducer {
-    fn producer_kind(&self) -> ProducerKind {
-        ProducerKind::Engine
-    }
-    async fn propose(
-        &self,
-        context: &Context,
-        _sample_index: Option<usize>,
-    ) -> Result<String, ProduceError> {
-        let artifact = self
-            .responses
-            .get(&context.move_.block)
-            .ok_or(ProduceError::Exhausted)?;
-        serde_json::to_string(artifact).map_err(|error| ProduceError::Other(error.to_string()))
-    }
-}
