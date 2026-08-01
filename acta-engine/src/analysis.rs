@@ -46,11 +46,8 @@ pub fn visibility_cone<V: TraceView>(
             observers.entry(source).or_default().push(id);
         }
     }
-    Ok(acta_core::reachable(target, |id| {
-        observers
-            .get(id)
-            .map(|seen_by| seen_by.to_vec())
-            .unwrap_or_default()
+    Ok(acta_core::reachable_borrowed(target, |id| {
+        observers.get(id).map(Vec::as_slice).unwrap_or(&[])
     }))
 }
 

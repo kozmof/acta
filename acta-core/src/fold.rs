@@ -115,15 +115,30 @@ pub fn reachable<'a>(
     cone
 }
 
+/// Grow a cone through an index that lends its adjacency lists.
+///
+/// This avoids allocating a new `Vec` for each visited node merely to pass
+/// borrowed edges to the worklist.
+pub fn reachable_borrowed<'a>(
+    target: &'a ActId,
+    mut edges: impl FnMut(&ActId) -> &'a [&'a ActId],
+) -> BTreeSet<ActId> {
+    let mut cone = BTreeSet::from([target.clone()]);
+    let mut worklist = vec![target];
+    while let Some(current) = worklist.pop() {
+        for &dependent in edges(current) {
+            if cone.insert(dependent.clone()) {
+                worklist.push(dependent);
+            }
+        }
+    }
+    cone
+}
+
 /// Every actum that directly or transitively cites `target`, plus `target`.
 pub fn structural_cone<V: TraceView>(view: &V, all: &[ActId], target: &ActId) -> BTreeSet<ActId> {
     let index = referrers(view, all);
-    reachable(target, |id| {
-        index
-            .get(id)
-            .map(|dependents| dependents.to_vec())
-            .unwrap_or_default()
-    })
+    reachable_borrowed(target, |id| index.get(id).map(Vec::as_slice).unwrap_or(&[]))
 }
 pub fn project_ablated<V: TraceView>(
     view: &V,

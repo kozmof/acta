@@ -38,8 +38,8 @@ pub use evaluation::{
     StageKey, TraceEvaluation, VoteAnalysis,
 };
 pub use fold::{
-    parent_path, project, project_ablated, project_at, reachable, structural_cone, vote_pivotality,
-    FoldError, TraceView,
+    parent_path, project, project_ablated, project_at, reachable, reachable_borrowed,
+    structural_cone, vote_pivotality, FoldError, TraceView,
 };
 pub use integrity::{verify_actum, IntegrityError};
 pub use projection::{Active, Closed, Control, Projection, ReadOnly};

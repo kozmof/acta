@@ -300,12 +300,12 @@ where
             block,
             self.producer.render_token_budget(),
         )?;
-        let prompt = encode(&context);
+        let prompt: Arc<str> = encode(&context).into();
         let fanout_started = Instant::now();
         let mut tasks = Vec::with_capacity(samples);
         for sample_index in 0..samples {
             let producer = Arc::clone(&self.producer);
-            let prompt = prompt.clone();
+            let prompt = Arc::clone(&prompt);
             tasks.push(tokio::spawn(async move {
                 producer
                     .propose_with_metadata(&prompt, Some(sample_index))
@@ -450,7 +450,7 @@ where
                 .await?;
         }
         let (aggregate, metadata) = if strategy == Strategy::Synthesize {
-            let mut synthesis_context = context.clone();
+            let mut synthesis_context = context;
             synthesis_context.move_.block = BlockType::Aggregate;
             synthesis_context.move_.instruction =
                 "Synthesize all sibling artifacts into one result.".into();

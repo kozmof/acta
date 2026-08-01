@@ -52,7 +52,7 @@ impl PipelineGraph {
         let ids = self
             .nodes
             .iter()
-            .map(|node| node.id.clone())
+            .map(|node| node.id.as_str())
             .collect::<BTreeSet<_>>();
         if ids.len() != self.nodes.len() {
             return Err(super::EngineError::InvalidPipelineGraph(
@@ -63,26 +63,29 @@ impl PipelineGraph {
             .nodes
             .iter()
             .flat_map(|node| node.after.iter())
-            .find(|id| !ids.contains(*id))
+            .find(|id| !ids.contains(id.as_str()))
         {
             return Err(super::EngineError::InvalidPipelineGraph(format!(
                 "unknown dependency {missing}"
             )));
         }
-        let mut emitted = BTreeSet::new();
+        let mut emitted = BTreeSet::<&str>::new();
         let mut output = Vec::with_capacity(self.nodes.len());
         while output.len() < self.nodes.len() {
             let next = self
                 .nodes
                 .iter()
-                .filter(|node| !emitted.contains(&node.id) && node.after.is_subset(&emitted))
+                .filter(|node| {
+                    !emitted.contains(node.id.as_str())
+                        && node.after.iter().all(|id| emitted.contains(id.as_str()))
+                })
                 .min_by(|left, right| left.id.cmp(&right.id));
             let Some(next) = next else {
                 return Err(super::EngineError::InvalidPipelineGraph(
                     "dependency cycle".into(),
                 ));
             };
-            emitted.insert(next.id.clone());
+            emitted.insert(next.id.as_str());
             output.push(next);
         }
         Ok(output)
@@ -98,19 +101,19 @@ impl PipelineGraph {
 
     pub fn topological_layers(&self) -> Result<Vec<Vec<&PipelineGraphNode>>, super::EngineError> {
         let ordered = self.topological_nodes()?;
-        let mut depths = BTreeMap::<String, usize>::new();
+        let mut depths = BTreeMap::<&str, usize>::new();
         let mut layers = Vec::<Vec<&PipelineGraphNode>>::new();
         for node in ordered {
             let depth = node
                 .after
                 .iter()
-                .filter_map(|id| depths.get(id))
+                .filter_map(|id| depths.get(id.as_str()))
                 .max()
                 .map_or(0, |depth| depth + 1);
             if layers.len() == depth {
                 layers.push(Vec::new());
             }
-            depths.insert(node.id.clone(), depth);
+            depths.insert(node.id.as_str(), depth);
             layers[depth].push(node);
         }
         Ok(layers)
