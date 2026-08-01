@@ -25,15 +25,18 @@ pub fn verify_actum(actum: &Actum) -> Result<(), IntegrityError> {
             if actum.references != artifact.references() {
                 return Err(IntegrityError::ReferencesMismatch);
             }
-            ActId(canonical_hash(&serde_json::json!({
-                "parent": actum.parent,
-                "input_hash": actum.input_hash,
-                "artifact": artifact,
-                "supersedes": actum.supersedes,
-                "metadata": actum.metadata,
-                "timestamp_ms": actum.timestamp_ms,
-                "execution": "success"
-            })))
+            ActId(
+                canonical_hash(&serde_json::json!({
+                    "parent": actum.parent,
+                    "input_hash": actum.input_hash,
+                    "artifact": artifact,
+                    "supersedes": actum.supersedes,
+                    "metadata": actum.metadata,
+                    "timestamp_ms": actum.timestamp_ms,
+                    "execution": "success"
+                }))
+                .into(),
+            )
         }
         (Execution::Success, None) => return Err(IntegrityError::SuccessWithoutArtifact),
         (Execution::Failure { .. }, Some(_)) => return Err(IntegrityError::FailureWithArtifact),
@@ -47,13 +50,16 @@ pub fn verify_actum(actum: &Actum) -> Result<(), IntegrityError> {
             if !actum.references.is_empty() {
                 return Err(IntegrityError::ReferencesMismatch);
             }
-            ActId(canonical_hash(&(
-                &actum.parent,
-                &actum.input_hash,
-                &actum.metadata,
-                actum.timestamp_ms,
-                &actum.execution,
-            )))
+            ActId(
+                canonical_hash(&(
+                    &actum.parent,
+                    &actum.input_hash,
+                    &actum.metadata,
+                    actum.timestamp_ms,
+                    &actum.execution,
+                ))
+                .into(),
+            )
         }
     };
     if derived != actum.id {

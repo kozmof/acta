@@ -34,7 +34,7 @@ fn open_trace(path: &str, session: &Session) -> Result<JsonlStore, acta_store::S
     JsonlStore::open_with_root(path, session.root().clone())
 }
 fn id(value: Option<&String>) -> ActId {
-    ActId(value.cloned().unwrap_or_else(|| usage()))
+    ActId(value.cloned().unwrap_or_else(|| usage()).into())
 }
 fn producer() -> Result<StandardLlmBlocks<OpenAiCompatibleBackend>, Box<dyn std::error::Error>> {
     let endpoint = env::var("ACTA_ENDPOINT")
@@ -77,7 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "fold" => {
             let tip = args
                 .get(4)
-                .map(|v| ActId(v.clone()))
+                .map(|v| ActId(v.clone().into()))
                 .or_else(|| session.branches.get("main").cloned())
                 .unwrap_or_else(ActId::root);
             println!(
@@ -90,7 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let target = id(args.get(4));
             let tip = args
                 .get(5)
-                .map(|v| ActId(v.clone()))
+                .map(|v| ActId(v.clone().into()))
                 .or_else(|| session.branches.get("main").cloned())
                 .unwrap_or_else(ActId::root);
             let cone = structural_cone(&store, &store.ids(), &target);

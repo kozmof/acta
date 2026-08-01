@@ -12,3 +12,13 @@ fn vocabulary_is_fixed() {
     assert!(BlockType::Evidence.commutes());
     assert!(!BlockType::Decision.commutes());
 }
+
+#[test]
+fn act_id_clones_share_storage_without_changing_wire_format() {
+    let original = ActId::from("abc");
+    let cloned = original.clone();
+
+    assert!(std::sync::Arc::ptr_eq(&original.0, &cloned.0));
+    assert_eq!(serde_json::to_string(&original).unwrap(), "\"abc\"");
+    assert_eq!(serde_json::from_str::<ActId>("\"abc\"").unwrap(), original);
+}

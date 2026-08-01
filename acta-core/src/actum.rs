@@ -4,17 +4,35 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 
 #[derive(
     Clone, Debug, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize, Deserialize,
 )]
 #[serde(transparent)]
-pub struct ActId(pub String);
+pub struct ActId(pub Arc<str>);
 impl ActId {
     pub fn root() -> Self {
         Self("root".into())
     }
 }
+impl From<String> for ActId {
+    fn from(value: String) -> Self {
+        Self(value.into())
+    }
+}
+impl From<&str> for ActId {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl AsRef<str> for ActId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 impl fmt::Display for ActId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
@@ -226,7 +244,7 @@ impl Actum {
             "supersedes": supersedes, "metadata": metadata, "timestamp_ms": timestamp_ms,
             "execution": "success"
         });
-        let id = ActId(canonical_hash(&value));
+        let id = ActId(canonical_hash(&value).into());
         Self {
             id,
             block: artifact.block(),
@@ -254,13 +272,9 @@ impl Actum {
             field: reject.field,
             detail: reject.detail,
         };
-        let id = ActId(canonical_hash(&(
-            &parent,
-            &input_hash,
-            &metadata,
-            timestamp_ms,
-            &execution,
-        )));
+        let id = ActId(
+            canonical_hash(&(&parent, &input_hash, &metadata, timestamp_ms, &execution)).into(),
+        );
         Self {
             id,
             block,

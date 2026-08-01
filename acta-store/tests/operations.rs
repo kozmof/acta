@@ -157,7 +157,7 @@ fn structural_ablation_is_branch_local() {
 
 #[test]
 fn vote_margin_shortcut_avoids_leave_one_out() {
-    let ids: Vec<_> = (0..5).map(|n| ActId(format!("s{n}"))).collect();
+    let ids: Vec<_> = (0..5).map(|n| ActId(format!("s{n}").into())).collect();
     let aggregate = Aggregate {
         strategy: Strategy::Vote,
         result: Box::new(Artifact::Decision(Decision {
@@ -755,7 +755,7 @@ fn replay_rejects_missing_supersedes_target() {
     let view = View(BTreeMap::from([(revision.id.clone(), revision)]));
 
     let error = replay_checked(&session, &view, &tip).unwrap_err();
-    assert!(matches!(error, ReplayError::Integrity(message) if message.contains(&missing.0)));
+    assert!(matches!(error, ReplayError::Integrity(message) if message.contains(&*missing.0)));
 }
 
 #[test]

@@ -117,7 +117,7 @@ struct SlowSuccess;
 #[async_trait]
 impl Propose for SlowSuccess {
     async fn propose(&self, _: &Context, _: Option<usize>) -> Result<String, ProduceError> {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
         serde_json::to_string(&Artifact::Thought(Thought {
             text: "late".into(),
         }))
@@ -133,7 +133,7 @@ async fn wall_clock_overrun_is_recorded_as_failure() {
     let cache = InMemoryProposeCache::default();
     let pipeline = ExecutablePipeline::new(
         vec![PipelineNode::Block(BlockType::Thought)],
-        Budget::bounded(10, 0, Duration::from_millis(20)).unwrap(),
+        Budget::bounded(10, 0, Duration::from_millis(100)).unwrap(),
         0,
     )
     .expect("valid pipeline");

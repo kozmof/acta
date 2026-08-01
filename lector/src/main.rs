@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .branches
         .get(requested)
         .cloned()
-        .unwrap_or_else(|| ActId(requested.to_owned()));
+        .unwrap_or_else(|| ActId(requested.into()));
     let path = parent_path(&store, &tip)?;
     println!("goal: {}", session.goal);
     println!("position: {tip}  acta: {}", path.len());

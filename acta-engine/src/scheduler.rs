@@ -196,7 +196,6 @@ where
     }
 
     pub(crate) fn initialize_accounting(&mut self) {
-        self.started = Instant::now();
         let (successful, failed, cost_micros) = self
             .session
             .acta
@@ -212,6 +211,8 @@ where
         self.successful = successful;
         self.failed = failed;
         self.cost_micros = cost_micros;
+        // Setup and replay accounting are outside the execution deadline.
+        self.started = Instant::now();
     }
 
     pub(crate) fn gate(&self, budget: &super::Budget) -> Result<(), super::EngineError> {
