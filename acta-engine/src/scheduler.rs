@@ -131,8 +131,17 @@ impl AdaptiveFanOut for FixedFanOut {
     }
 }
 
+pub(crate) enum PrefetchedOutcome {
+    Success(StringProposal),
+    Failure {
+        error: acta_boundary::ProduceError,
+        cost_micros: u64,
+        tool_calls: Vec<ToolCall>,
+    },
+}
+
 pub(crate) struct PrefetchedProposal {
-    pub(crate) outcome: Result<StringProposal, acta_boundary::ProduceError>,
+    pub(crate) outcome: PrefetchedOutcome,
     pub(crate) latency_ms: u64,
 }
 

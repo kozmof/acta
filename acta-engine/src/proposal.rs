@@ -3,7 +3,8 @@
 //! independent calls.
 
 use crate::scheduler::{
-    into_effects, now_ms, with_effects, PrefetchedProposal, ProposeCache, Scheduler,
+    into_effects, now_ms, with_effects, PrefetchedOutcome, PrefetchedProposal, ProposeCache,
+    Scheduler,
 };
 use acta_boundary::{encode, human_artifact, render_trace_budgeted, StringPropose};
 use acta_core::{
@@ -58,9 +59,9 @@ where
             // Only unsampled draws are memoizable: a fan-out replica is drawn
             // precisely because a fresh sample is the point.
             let memoizable = sample_index.is_none();
-            // A prefetched draw has already been made and will be charged
-            // below, so re-gating it would reject work that is already paid
-            // for. This applies to sampled draws too: parking a result and
+            // A prefetched draw has already been made and charged when it
+            // completed, so re-gating it would reject work that is already paid for.
+            // This applies to sampled draws too: parking a result and
             // then calling the producer again for the same input hash would
             // bill the same draw twice.
             let has_prefetched = self.prefetched.contains_key(&input_hash);
@@ -70,7 +71,9 @@ where
             let call_started = Instant::now();
             let mut call_cost = 0;
             let mut invoked = false;
+            let mut already_charged = false;
             let mut prefetched_latency = None;
+            let mut prefetched_error_effects = None;
 
             let cached = if memoizable {
                 self.cache.get(&input_hash).await
@@ -84,7 +87,18 @@ where
                     let outcome = match self.prefetched.remove(&input_hash) {
                         Some(prefetched) => {
                             prefetched_latency = Some(prefetched.latency_ms);
-                            prefetched.outcome
+                            already_charged = true;
+                            match prefetched.outcome {
+                                PrefetchedOutcome::Success(proposal) => Ok(proposal),
+                                PrefetchedOutcome::Failure {
+                                    error,
+                                    cost_micros,
+                                    tool_calls,
+                                } => {
+                                    prefetched_error_effects = Some((cost_micros, tool_calls));
+                                    Err(error)
+                                }
+                            }
                         }
                         None => {
                             self.producer
@@ -97,8 +111,15 @@ where
                         Err(error) => {
                             let latency = prefetched_latency
                                 .unwrap_or_else(|| call_started.elapsed().as_millis() as u64);
-                            let (error, effect_cost, effect_tools) = error.into_effects();
-                            self.charge(effect_cost);
+                            let (error, effect_cost, effect_tools) =
+                                if let Some((cost, tools)) = prefetched_error_effects.take() {
+                                    (error, cost, tools)
+                                } else {
+                                    error.into_effects()
+                                };
+                            if !already_charged {
+                                self.charge(effect_cost);
+                            }
                             let reject = Reject {
                                 rule: "produce.error".into(),
                                 field: "producer".into(),
@@ -127,7 +148,9 @@ where
                 prefetched_latency.unwrap_or_else(|| call_started.elapsed().as_millis() as u64);
             if invoked {
                 call_cost = proposal.cost_micros;
-                self.charge(call_cost);
+                if !already_charged {
+                    self.charge(call_cost);
+                }
                 if let Some(reject) = self.post_call_budget_reject(budget) {
                     self.record_failure(
                         parent.clone(),
@@ -261,8 +284,8 @@ where
     }
 
     /// Issue independent graph-layer calls concurrently and park the results.
-    /// `propose_one` picks them up by input hash, so a prefetch that is never
-    /// consumed costs nothing but the call.
+    /// `propose_one` picks them up by input hash. Effects are charged when the
+    /// calls complete, including results that later control flow never consumes.
     pub(crate) async fn prefetch_graph_blocks(
         &mut self,
         items: &[(ActId, BlockType)],
@@ -348,10 +371,27 @@ where
         &mut self,
         tasks: Vec<InFlightDraw>,
     ) -> Result<(), super::EngineError> {
+        let mut first_join_error = None;
         for (input_hash, started, task) in tasks {
-            let outcome = task
-                .await
-                .map_err(|error| super::EngineError::System(error.to_string()))?;
+            let outcome = match task.await {
+                Ok(Ok(proposal)) => {
+                    self.charge(proposal.cost_micros);
+                    PrefetchedOutcome::Success(proposal)
+                }
+                Ok(Err(error)) => {
+                    let (error, cost_micros, tool_calls) = error.into_effects();
+                    self.charge(cost_micros);
+                    PrefetchedOutcome::Failure {
+                        error,
+                        cost_micros,
+                        tool_calls,
+                    }
+                }
+                Err(error) => {
+                    first_join_error.get_or_insert_with(|| error.to_string());
+                    continue;
+                }
+            };
             self.prefetched.insert(
                 input_hash,
                 PrefetchedProposal {
@@ -360,7 +400,10 @@ where
                 },
             );
         }
-        Ok(())
+        match first_join_error {
+            Some(error) => Err(super::EngineError::System(error)),
+            None => Ok(()),
+        }
     }
 }
 
