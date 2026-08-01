@@ -124,7 +124,7 @@ where
                 self.identified_join(projection, context, &(&expected, attempt));
             let proposal = match self
                 .producer
-                .propose_with_metadata(&encode(context), None)
+                .propose_with_metadata_timeout(&encode(context), None, self.remaining(budget)?)
                 .await
             {
                 Ok(proposal) => proposal,
@@ -302,13 +302,14 @@ where
         )?;
         let prompt: Arc<str> = encode(&context).into();
         let fanout_started = Instant::now();
+        let remaining = self.remaining(budget)?;
         let mut tasks = Vec::with_capacity(samples);
         for sample_index in 0..samples {
             let producer = Arc::clone(&self.producer);
             let prompt = Arc::clone(&prompt);
             tasks.push(tokio::spawn(async move {
                 producer
-                    .propose_with_metadata(&prompt, Some(sample_index))
+                    .propose_with_metadata_timeout(&prompt, Some(sample_index), remaining)
                     .await
             }));
         }
@@ -507,7 +508,7 @@ where
                 return Ok(());
             }
             let first_index = siblings.len();
-            self.prefetch_samples(parent, block, first_index..first_index + additional)
+            self.prefetch_samples(parent, block, first_index..first_index + additional, budget)
                 .await?;
             for sample_index in first_index..first_index + additional {
                 let draw = self
@@ -561,7 +562,7 @@ where
                     .enumerate()
                     .map(|(sample_index, cursor)| (cursor.clone(), *block, variation(sample_index)))
                     .collect::<Vec<_>>();
-                self.prefetch_draws(&draws).await?;
+                self.prefetch_draws(&draws, budget).await?;
                 for (sample_index, cursor) in cursors.iter_mut().enumerate() {
                     self.composed_step = Some(ComposedStep {
                         base: parent.clone(),

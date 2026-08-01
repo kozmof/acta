@@ -86,7 +86,7 @@ impl OpenAiCompatibleBackend {
         self
     }
 
-    fn curl_config(&self, body: &str) -> String {
+    fn curl_config(&self, body: &str, timeout: Duration) -> String {
         [
             format!("url = {}", quoted(&self.endpoint)),
             "request = \"POST\"".to_owned(),
@@ -96,29 +96,19 @@ impl OpenAiCompatibleBackend {
                 quoted(&format!("Authorization: Bearer {}", self.api_key))
             ),
             format!("data-binary = {}", quoted(body)),
-            format!("max-time = {}", self.timeout.as_secs().max(1)),
+            format!("max-time = {}", timeout.as_secs().max(1)),
             "fail-with-body".to_owned(),
             "silent".to_owned(),
             "show-error".to_owned(),
         ]
         .join("\n")
     }
-}
 
-#[async_trait]
-impl CompletionBackend for OpenAiCompatibleBackend {
-    fn identity(&self) -> String {
-        format!("openai-compatible:{}:{}", self.endpoint, self.model)
-    }
-
-    fn sampling_parameters(&self) -> String {
-        crate::serialize_json(&self.sampling)
-    }
-
-    async fn complete(
+    async fn complete_with_request_timeout(
         &self,
         prompt: &str,
         sample_index: Option<usize>,
+        timeout: Duration,
     ) -> Result<StringProposal, ProduceError> {
         let mut body = serde_json::json!({
             "model": self.model,
@@ -130,10 +120,8 @@ impl CompletionBackend for OpenAiCompatibleBackend {
         if let Some(index) = sample_index {
             body["seed"] = serde_json::json!(index);
         }
-        let config = self.curl_config(&body.to_string());
+        let config = self.curl_config(&body.to_string(), timeout.min(self.timeout));
         let output = tokio::task::spawn_blocking(move || {
-            // `--config -` keeps the credential and the prompt off the command
-            // line; everything travels over the child's stdin.
             let mut child = Command::new("curl")
                 .args(["--config", "-"])
                 .stdin(Stdio::piped())
@@ -186,6 +174,36 @@ impl CompletionBackend for OpenAiCompatibleBackend {
     }
 }
 
+#[async_trait]
+impl CompletionBackend for OpenAiCompatibleBackend {
+    fn identity(&self) -> String {
+        format!("openai-compatible:{}:{}", self.endpoint, self.model)
+    }
+
+    fn sampling_parameters(&self) -> String {
+        crate::serialize_json(&self.sampling)
+    }
+
+    async fn complete(
+        &self,
+        prompt: &str,
+        sample_index: Option<usize>,
+    ) -> Result<StringProposal, ProduceError> {
+        self.complete_with_request_timeout(prompt, sample_index, self.timeout)
+            .await
+    }
+
+    async fn complete_with_timeout(
+        &self,
+        prompt: &str,
+        sample_index: Option<usize>,
+        timeout: Duration,
+    ) -> Result<StringProposal, ProduceError> {
+        self.complete_with_request_timeout(prompt, sample_index, timeout)
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,7 +211,10 @@ mod tests {
     #[test]
     fn config_keeps_the_credential_and_body_off_the_command_line() {
         let backend = OpenAiCompatibleBackend::new("https://host/v1", "sk-secret", "model");
-        let config = backend.curl_config(r#"{"messages":[{"content":"hi"}]}"#);
+        let config = backend.curl_config(
+            r#"{"messages":[{"content":"hi"}]}"#,
+            Duration::from_secs(600),
+        );
         // One directive per line, values double-quoted, JSON quotes escaped.
         assert!(config.contains(r#"url = "https://host/v1""#));
         assert!(config.contains(r#"header = "Authorization: Bearer sk-secret""#));

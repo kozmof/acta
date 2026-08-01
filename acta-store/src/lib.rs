@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions},
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -556,6 +556,11 @@ impl ActaStore for MemoryStore {
 pub struct JsonlStore {
     path: PathBuf,
     memory: MemoryStore,
+    /// Number of bytes already reflected in `memory`. Appenders refresh from
+    /// this offset while holding the file lock, so validation observes every
+    /// record committed by another process since this handle was opened.
+    loaded_len: u64,
+    trusted_historical: bool,
 }
 impl JsonlStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
@@ -579,6 +584,7 @@ impl JsonlStore {
     ) -> Result<Self, StoreError> {
         let path = path.as_ref().to_owned();
         let mut memory = MemoryStore::with_root(root);
+        let mut loaded_len = 0;
         if path.exists() {
             for line in BufReader::new(File::open(&path)?).lines() {
                 let line = line?;
@@ -591,8 +597,46 @@ impl JsonlStore {
                     }
                 }
             }
+            loaded_len = std::fs::metadata(&path)?.len();
         }
-        Ok(Self { path, memory })
+        Ok(Self {
+            path,
+            memory,
+            loaded_len,
+            trusted_historical,
+        })
+    }
+
+    /// Incorporate records appended by other handles. The caller holds the
+    /// file's exclusive append lock, so the suffix cannot change while it is
+    /// parsed and indexed.
+    fn refresh_locked(&mut self, file: &mut File) -> Result<(), StoreError> {
+        let current_len = file.metadata()?.len();
+        if current_len < self.loaded_len {
+            return Err(StoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "JSONL trace was truncated while open",
+            )));
+        }
+        if current_len == self.loaded_len {
+            return Ok(());
+        }
+        file.seek(SeekFrom::Start(self.loaded_len))?;
+        let mut reader = BufReader::new(&mut *file);
+        let mut line = String::new();
+        while reader.read_line(&mut line)? != 0 {
+            if !line.trim().is_empty() {
+                let actum = Arc::new(serde_json::from_str(&line)?);
+                if self.trusted_historical {
+                    self.memory.append_historical(actum)?;
+                } else {
+                    self.memory.append(actum)?;
+                }
+            }
+            line.clear();
+        }
+        self.loaded_len = current_len;
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -634,7 +678,6 @@ impl ActaStore for JsonlStore {
     /// serializes writers, it does not refresh readers: another process that
     /// appended since this store was opened is invisible until it is reopened.
     fn append(&mut self, actum: Arc<Actum>) -> Result<(), StoreError> {
-        self.memory.validate_candidate(&actum)?;
         let mut encoded = serde_json::to_vec(&*actum)?;
         encoded.push(b'\n');
         let created = !self.path.exists();
@@ -644,6 +687,8 @@ impl ActaStore for JsonlStore {
             .append(true)
             .open(&self.path)?;
         file.lock()?;
+        self.refresh_locked(&mut file)?;
+        self.memory.validate_candidate(&actum)?;
         let original_len = file.metadata()?.len();
         let written = file.write_all(&encoded).and_then(|()| file.sync_data());
         let durable = written.and_then(|()| {
@@ -660,6 +705,7 @@ impl ActaStore for JsonlStore {
             return Err(StoreError::Io(write));
         }
         self.memory.insert_indexed(actum);
+        self.loaded_len = original_len + encoded.len() as u64;
         Ok(())
     }
     fn share(&self, id: &ActId) -> Option<Arc<Actum>> {

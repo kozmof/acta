@@ -43,6 +43,34 @@ fn append_fixture<S: ActaStore>(store: &mut S, actum: &mut Actum) {
 }
 
 #[test]
+fn jsonl_writers_refresh_before_validating() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("trace.jsonl");
+    let mut first = JsonlStore::open(&path).unwrap();
+    let mut second = JsonlStore::open(&path).unwrap();
+
+    let mut actum = Actum::success(
+        ActId::root(),
+        "shared".into(),
+        Artifact::Thought(Thought {
+            text: "written once".into(),
+        }),
+        None,
+        Metadata::default(),
+        0,
+    );
+    prepare_fixture(&first, &mut actum);
+    first.append(Arc::new(actum.clone())).unwrap();
+
+    assert!(matches!(
+        second.append(Arc::new(actum.clone())),
+        Err(StoreError::Duplicate(id)) if id == actum.id
+    ));
+    assert_eq!(second.ids(), vec![actum.id.clone()]);
+    assert_eq!(JsonlStore::open(&path).unwrap().ids(), vec![actum.id]);
+}
+
+#[test]
 fn branches_refold_without_leaking() {
     let mut store = MemoryStore::new();
     let mut base = Actum::success(

@@ -101,14 +101,16 @@ where
                             }
                         }
                         None => {
+                            let remaining = self.remaining(budget)?;
                             self.producer
-                                .propose_with_metadata(&prompt, sample_index)
+                                .propose_with_metadata_timeout(&prompt, sample_index, remaining)
                                 .await
                         }
                     };
                     match outcome {
                         Ok(proposal) => Arc::new(proposal),
                         Err(error) => {
+                            let timed_out = matches!(error, acta_boundary::ProduceError::Timeout);
                             let latency = prefetched_latency
                                 .unwrap_or_else(|| call_started.elapsed().as_millis() as u64);
                             let (error, effect_cost, effect_tools) =
@@ -121,9 +123,21 @@ where
                                 self.charge(effect_cost);
                             }
                             let reject = Reject {
-                                rule: "produce.error".into(),
-                                field: "producer".into(),
-                                detail: error.to_string(),
+                                rule: if timed_out {
+                                    "budget.exhausted".into()
+                                } else {
+                                    "produce.error".into()
+                                },
+                                field: if timed_out {
+                                    "budget".into()
+                                } else {
+                                    "producer".into()
+                                },
+                                detail: if timed_out {
+                                    "wall-clock limit exceeded".into()
+                                } else {
+                                    error.to_string()
+                                },
                             };
                             self.record_failure(
                                 parent.clone(),
@@ -139,7 +153,11 @@ where
                                     effect_tools,
                                 ),
                             )?;
-                            return Err(error.into());
+                            return if timed_out {
+                                Err(super::EngineError::BudgetExhausted)
+                            } else {
+                                Err(error.into())
+                            };
                         }
                     }
                 }
@@ -289,6 +307,7 @@ where
     pub(crate) async fn prefetch_graph_blocks(
         &mut self,
         items: &[(ActId, BlockType)],
+        budget: &super::Budget,
     ) -> Result<(), super::EngineError> {
         let mut tasks = Vec::new();
         for (parent, block) in items {
@@ -307,11 +326,16 @@ where
             }
             let producer = Arc::clone(&self.producer);
             let prompt = encode(&context);
+            let remaining = self.remaining(budget)?;
             let started = Instant::now();
             tasks.push((
                 input_hash,
                 started,
-                tokio::spawn(async move { producer.propose_with_metadata(&prompt, None).await }),
+                tokio::spawn(async move {
+                    producer
+                        .propose_with_metadata_timeout(&prompt, None, remaining)
+                        .await
+                }),
             ));
         }
         self.collect_prefetched(tasks).await
@@ -322,12 +346,13 @@ where
         parent: &ActId,
         block: BlockType,
         sample_indices: impl IntoIterator<Item = usize>,
+        budget: &super::Budget,
     ) -> Result<(), super::EngineError> {
         let draws = sample_indices
             .into_iter()
             .map(|sample_index| (parent.clone(), block, sample_index))
             .collect::<Vec<_>>();
-        self.prefetch_draws(&draws).await
+        self.prefetch_draws(&draws, budget).await
     }
 
     /// Issue a batch of sampled draws concurrently, each at its own parent.
@@ -336,6 +361,7 @@ where
     pub(crate) async fn prefetch_draws(
         &mut self,
         draws: &[(ActId, BlockType, usize)],
+        budget: &super::Budget,
     ) -> Result<(), super::EngineError> {
         let mut tasks = Vec::with_capacity(draws.len());
         for (parent, block, sample_index) in draws {
@@ -353,13 +379,14 @@ where
             let producer = Arc::clone(&self.producer);
             let prompt = encode(&context);
             let sample_index = *sample_index;
+            let remaining = self.remaining(budget)?;
             let started = Instant::now();
             tasks.push((
                 input_hash,
                 started,
                 tokio::spawn(async move {
                     producer
-                        .propose_with_metadata(&prompt, Some(sample_index))
+                        .propose_with_metadata_timeout(&prompt, Some(sample_index), remaining)
                         .await
                 }),
             ));

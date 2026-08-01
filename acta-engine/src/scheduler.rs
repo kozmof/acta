@@ -14,7 +14,7 @@ use acta_store::{ActaStore, Session};
 use async_trait::async_trait;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
@@ -233,6 +233,14 @@ where
         } else {
             Ok(())
         }
+    }
+
+    pub(crate) fn remaining(&self, budget: &super::Budget) -> Result<Duration, super::EngineError> {
+        budget
+            .wall_clock
+            .checked_sub(self.started.elapsed())
+            .filter(|remaining| !remaining.is_zero())
+            .ok_or(super::EngineError::BudgetExhausted)
     }
 
     pub(crate) fn charge(&mut self, cost_micros: u64) {

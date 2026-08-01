@@ -229,7 +229,7 @@ where
             if self.successful + self.failed + prefetch.len() as u64 > budget.max_acta {
                 return Err(super::EngineError::BudgetExhausted);
             }
-            self.prefetch_graph_blocks(&prefetch).await?;
+            self.prefetch_graph_blocks(&prefetch, budget).await?;
 
             let mut layer_error = None;
             for (graph_node, parent) in prepared {

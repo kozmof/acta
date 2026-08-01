@@ -48,6 +48,8 @@ pub enum ProduceError {
     Malformed(String),
     #[error("producer failed: {0}")]
     Other(String),
+    #[error("producer call exceeded wall-clock budget")]
+    Timeout,
     #[error("producer failed after effects: {message}")]
     Effect {
         message: String,

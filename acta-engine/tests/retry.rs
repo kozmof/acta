@@ -8,7 +8,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[tokio::test]
 async fn rejection_is_recorded_then_bounded_retry_succeeds() {
@@ -92,10 +92,12 @@ async fn producer_error_is_recorded_before_returning() {
     )
     .expect("valid pipeline");
 
+    let started = Instant::now();
     let result = Scheduler::new(&mut store, &mut session, producer, &cache)
         .unwrap()
         .run("main", &pipeline)
         .await;
+    assert!(started.elapsed() < Duration::from_millis(200));
     assert!(matches!(result, Err(EngineError::Produce(_))));
     let failed = store.acta().next().unwrap();
     assert!(matches!(
@@ -149,7 +151,7 @@ async fn wall_clock_overrun_is_recorded_as_failure() {
         Execution::Failure { rule, detail, .. }
             if rule == "budget.exhausted" && detail.contains("wall-clock")
     ));
-    assert!(failed.metadata.raw_rejected.is_some());
+    assert!(failed.metadata.raw_rejected.is_none());
 }
 
 struct OneFanOutCallFails;

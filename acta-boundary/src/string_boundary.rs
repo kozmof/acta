@@ -1,6 +1,7 @@
 use crate::{parse, serialize, ProduceError, Propose};
 use acta_core::{Context, ToolCall};
 use async_trait::async_trait;
+use std::time::Duration;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct StringProposal {
@@ -42,6 +43,20 @@ pub trait StringPropose: Send + Sync {
             cost_micros: 0,
             tool_calls: Vec::new(),
         })
+    }
+
+    /// Make a proposal within the caller's remaining execution budget.
+    /// Existing producers inherit cancellation at the future boundary;
+    /// backends with their own transport timeout can override this method.
+    async fn propose_with_metadata_timeout(
+        &self,
+        prompt: &str,
+        sample_index: Option<usize>,
+        timeout: Duration,
+    ) -> Result<StringProposal, ProduceError> {
+        tokio::time::timeout(timeout, self.propose_with_metadata(prompt, sample_index))
+            .await
+            .map_err(|_| ProduceError::Timeout)?
     }
 }
 
@@ -90,6 +105,17 @@ pub trait CompletionBackend: Send + Sync {
         prompt: &str,
         sample_index: Option<usize>,
     ) -> Result<StringProposal, ProduceError>;
+
+    async fn complete_with_timeout(
+        &self,
+        prompt: &str,
+        sample_index: Option<usize>,
+        timeout: Duration,
+    ) -> Result<StringProposal, ProduceError> {
+        tokio::time::timeout(timeout, self.complete(prompt, sample_index))
+            .await
+            .map_err(|_| ProduceError::Timeout)?
+    }
 }
 
 /// A concrete producer for the fixed BlockType vocabulary. The block-specific
@@ -136,5 +162,16 @@ impl<B: CompletionBackend> StringPropose for StandardLlmBlocks<B> {
         sample_index: Option<usize>,
     ) -> Result<StringProposal, ProduceError> {
         self.backend.complete(prompt, sample_index).await
+    }
+
+    async fn propose_with_metadata_timeout(
+        &self,
+        prompt: &str,
+        sample_index: Option<usize>,
+        timeout: Duration,
+    ) -> Result<StringProposal, ProduceError> {
+        self.backend
+            .complete_with_timeout(prompt, sample_index, timeout)
+            .await
     }
 }
