@@ -1,6 +1,6 @@
 # Acta
 
-Acta is a reasoning engine that records each step in an auditable trace. Pipelines produce typed, immutable artifacts. The trusted kernel validates them, folds them into projections, and stores them for replay.
+Acta is a reasoning formatter that records each step in an auditable trace. Pipelines produce typed, immutable artifacts. The trusted kernel validates them, folds them into projections, and stores them for replay.
 
 ## Core invariants
 
